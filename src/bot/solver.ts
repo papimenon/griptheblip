@@ -1,7 +1,8 @@
 /**
- * A scripted solver that only uses what a participant can perceive. It never knows which
- * axis it controls or what A/B do: it probes, measures how the square moved, and chases the
- * blip along whichever axis it can influence. Used by the example bot and by the tests.
+ * SCRIPTED BASELINE (`--strategy scripted`). This is a server smoke test, NOT a discovery agent: the objective
+ * is hard-coded. It assumes the square is what it controls, that the dot is the target, ignores `floor`,
+ * `ring` and chat. It only learns which direction/axis A and B move the square. The discovery agent is
+ * src/bot/explorer.ts (the default strategy).
  */
 export interface Obs {
   square: { x: number; y: number; size: number };

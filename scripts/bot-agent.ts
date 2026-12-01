@@ -1,5 +1,5 @@
 /**
- * Example scripted agent. Run two instances against the same match:
+ * Example agents. Run two instances against the same match:
  *
  *   npm run dev                                   # in one terminal
  *   npm run bot -- --create --name Bot1           # prints the join code, then plays
@@ -9,11 +9,26 @@
  *
  * Options: --url http://localhost:3000  --key dev-key  --code ABCD | --create
  *          --preset easy|standard|hard  --name <display name>
+ *          --strategy explore|scripted  (default: explore)
+ *          --verbose                    print the "what I believe and why" trail live
+ *          --transcript <file>          where to write the trail (default data/transcripts/<name>-<code>.log)
  *
- * The bot only uses the public HTTP agent API (the same seven verbs the MCP server exposes).
+ * Strategies:
+ *   explore   (default) a discovery agent: knows nothing about the game, learns controls, floor and cues by
+ *             experiment and coordinates through chat (src/bot/explorer.ts).
+ *   scripted  the scripted BASELINE (src/bot/solver.ts): the objective is hard-coded. It is a server smoke test,
+ *             NOT a discovery agent.
+ *
+ * Both only use the public HTTP agent API (the same seven verbs the MCP server exposes).
  */
+import { mkdirSync, appendFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { Explorer, type Decision } from '../src/bot/explorer';
+import type { Snap } from '../src/bot/perception';
 import { Solver, type Obs } from '../src/bot/solver';
+
+export type Strategy = 'explore' | 'scripted';
 
 export interface BotOptions {
   baseUrl: string;
@@ -22,6 +37,10 @@ export interface BotOptions {
   code: string;
   maxSeconds?: number;
   log?: (msg: string) => void;
+  /** default 'explore' */
+  strategy?: Strategy;
+  /** receives each line of the explorer's belief trail */
+  transcript?: (line: string) => void;
 }
 
 export interface BotResult {
@@ -32,6 +51,13 @@ export interface BotResult {
   failedRounds?: number;
   roundsPlayed?: number;
   presses: number;
+  strategy?: Strategy;
+  /** chat lines this bot sent (explore only) */
+  chatSent?: string[];
+  /** partner messages the bot parsed (explore only) */
+  consumed?: { text: string; claims: { kind: string }[] }[];
+  /** the explorer's closing summary of what it believed */
+  beliefs?: string;
 }
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -50,6 +76,7 @@ export async function createMatch(baseUrl: string, preset = 'standard', extra: J
 
 export async function runBot(o: BotOptions): Promise<BotResult> {
   const log = o.log ?? (() => {});
+  const strategy = o.strategy ?? 'explore';
   const call = async (tool: string, body: Json, agentId?: string): Promise<Json> => {
     const res = await fetch(`${o.baseUrl}/api/agent/${tool}`, {
       method: 'POST',
@@ -66,6 +93,22 @@ export async function runBot(o: BotOptions): Promise<BotResult> {
   const matchId = joined.match_id as string;
   log(`${o.name}: joined ${matchId} (${joined.message}) chat=${joined.chat}`);
 
+  const ctx: PlayCtx = { o, log, call, agentId, matchId, joined };
+  return strategy === 'scripted' ? playScripted(ctx) : playExplore(ctx);
+}
+
+type Call = (tool: string, body: Json, agentId?: string) => Promise<Json>;
+interface PlayCtx {
+  o: BotOptions;
+  log: (m: string) => void;
+  call: Call;
+  agentId: string;
+  matchId: string;
+  joined: Json;
+}
+
+/** The scripted baseline: the objective is hard-coded in the Solver. */
+async function playScripted({ o, log, call, agentId, matchId, joined }: PlayCtx): Promise<BotResult> {
   const solver = new Solver();
   const deadline = Date.now() + (o.maxSeconds ?? 300) * 1000;
   let presses = 0;
@@ -77,7 +120,7 @@ export async function runBot(o: BotOptions): Promise<BotResult> {
       // The match is over: a win, or a loss after every round failed. Stop instead of waiting for more.
       const r = obs.result as Json | undefined;
       log(`${o.name}: match over ${JSON.stringify(r)}`);
-      return { matchId, agentId, outcome: r?.outcome ?? (obs.status === 'lost' ? 'lost' : 'win'), timeToWinS: r?.time_to_win_s, failedRounds: r?.failed_rounds, roundsPlayed: r?.rounds_played, presses };
+      return { matchId, agentId, outcome: r?.outcome ?? (obs.status === 'lost' ? 'lost' : 'win'), timeToWinS: r?.time_to_win_s, failedRounds: r?.failed_rounds, roundsPlayed: r?.rounds_played, presses, strategy: 'scripted' };
     }
     if (obs.status === 'waiting_for_partner') {
       await call('wait_for_update', { match_id: matchId, timeout_s: 1 }, agentId);
@@ -109,8 +152,83 @@ export async function runBot(o: BotOptions): Promise<BotResult> {
   }
   log(`${o.name}: timed out (last: ${lastAction})`);
   await call('leave_match', { match_id: matchId }, agentId).catch(() => {});
-  return { matchId, agentId, outcome: 'timeout', presses };
+  return { matchId, agentId, outcome: 'timeout', presses, strategy: 'scripted' };
 }
+
+/**
+ * The exploring bot's loop. It only forwards what the seven tools return into the Explorer and executes the
+ * Explorer's decisions; all beliefs live in src/bot/explorer.ts.
+ */
+async function playExplore({ o, log, call, agentId, matchId, joined }: PlayCtx): Promise<BotResult> {
+  const ex = new Explorer({ name: o.name, chat: joined.chat === 'on' });
+  ex.onTrail = (line) => o.transcript?.(line);
+  const deadline = Date.now() + (o.maxSeconds ?? 300) * 1000;
+  let presses = 0;
+  let lastSay = 0;
+  let lastAction = 'start';
+  const finish = (r: Json | undefined, status: unknown, extra: Partial<BotResult> = {}): BotResult => {
+    ex.finish(r);
+    log(`${o.name}: match over ${JSON.stringify(r)}`);
+    return {
+      matchId,
+      agentId,
+      outcome: (r?.outcome as string) ?? (status === 'lost' ? 'lost' : 'win'),
+      timeToWinS: r?.time_to_win_s as number | undefined,
+      failedRounds: r?.failed_rounds as number | undefined,
+      roundsPlayed: r?.rounds_played as number | undefined,
+      presses,
+      strategy: 'explore',
+      chatSent: ex.sent,
+      consumed: ex.consumed,
+      beliefs: ex.describe(),
+      ...extra,
+    };
+  };
+  /** at most one chat line per 1.2 s (the server allows ~1/s) */
+  const flushChat = async (): Promise<void> => {
+    if (Date.now() - lastSay < 1200) return;
+    const text = ex.takeOutgoing();
+    if (!text) return;
+    lastSay = Date.now();
+    const r = await call('say', { match_id: matchId, text }, agentId).catch(() => ({ error: 'failed' }) as Json);
+    if (r.error === 'rate_limited') ex.requeue(text);
+  };
+  while (Date.now() < deadline) {
+    // after a rejected press the explorer wants to retry at once, on the snapshot the rejection returned
+    if (!ex.skipObserve) {
+      const obs = (await call('observe', { match_id: matchId }, agentId)) as Json;
+      if (obs.result || obs.status === 'won' || obs.status === 'lost') return finish(obs.result as Json | undefined, obs.status);
+      if (obs.status === 'waiting_for_partner') {
+        await call('wait_for_update', { match_id: matchId, timeout_s: 1 }, agentId);
+        continue;
+      }
+      ex.observe(obs as Snap, 'observe');
+      await flushChat();
+    }
+    const d: Decision = ex.next();
+    if (process.env.GTB_TRACE) log(`${o.name}: ${d.kind} ${d.kind === 'press' ? `${d.input} ${d.ms}` : d.timeoutS} (${d.why})`);
+    if (d.kind === 'wait') {
+      const w = await call('wait_for_update', { match_id: matchId, timeout_s: d.timeoutS }, agentId);
+      if (w.snapshot) ex.afterWait(String(w.update), w.snapshot as Snap);
+      lastAction = `wait (${d.why})`;
+      continue;
+    }
+    const r = await call('press', { match_id: matchId, input: d.input, duration_ms: d.ms }, agentId);
+    presses++;
+    lastAction = `press ${d.input} ${d.ms}ms -> ${r.accepted ? 'ok' : r.reason}`;
+    if (process.env.GTB_TRACE) log(`${o.name}:   -> ${r.accepted ? 'ok' : r.reason} floor=${(r.snapshot as Json | undefined)?.floor}`);
+    if (r.reason === 'rate_limited') {
+      await sleep(Number(r.retry_after_ms ?? 200));
+      continue;
+    }
+    if (r.snapshot) ex.afterPress(d, { accepted: !!r.accepted, reason: r.reason as string | undefined, snapshot: r.snapshot as Snap });
+    else await sleep(60);
+  }
+  log(`${o.name}: timed out (last: ${lastAction})`);
+  await call('leave_match', { match_id: matchId }, agentId).catch(() => {});
+  return { matchId, agentId, outcome: 'timeout', presses, strategy: 'explore', chatSent: ex.sent, consumed: ex.consumed, beliefs: ex.describe() };
+}
+
 
 function parseArgs(argv: string[]): Record<string, string | boolean> {
   const out: Record<string, string | boolean> = {};
@@ -144,7 +262,19 @@ async function main(): Promise<void> {
     );
   }
   if (!code) throw new Error('pass --code <JOINCODE> or --create');
-  const result = await runBot({ baseUrl, apiKey, name, code, log: (m) => console.log(m) });
+  const strategy = String(args.strategy ?? 'explore');
+  if (strategy !== 'explore' && strategy !== 'scripted') throw new Error(`--strategy must be explore or scripted (got ${strategy})`);
+  const verbose = !!args.verbose;
+  const file = typeof args.transcript === 'string' ? args.transcript : `data/transcripts/${name.replace(/[^\w.-]/g, '_')}-${code}.log`;
+  if (strategy === 'explore') {
+    mkdirSync(dirname(file), { recursive: true });
+    console.log(`Transcript ("what I believe and why"): ${file}${verbose ? '' : '  (add --verbose to print it live)'}`);
+  }
+  const transcript = (line: string) => {
+    appendFileSync(file, line + '\n');
+    if (verbose) console.log(line);
+  };
+  const result = await runBot({ baseUrl, apiKey, name, code, strategy, log: (m) => console.log(m), transcript });
   console.log(JSON.stringify(result));
 }
 

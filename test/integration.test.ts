@@ -190,8 +190,8 @@ describe('turn-paced match: two HTTP agents', () => {
     const m = await createMatch(app.url, 'easy');
     const logs: string[] = [];
     const [r1, r2] = await Promise.all([
-      runBot({ baseUrl: app.url, apiKey: KEY, name: 'Bot1', code: m.joinCode, log: (s) => logs.push(s) }),
-      runBot({ baseUrl: app.url, apiKey: KEY, name: 'Bot2', code: m.joinCode, log: (s) => logs.push(s) }),
+      runBot({ baseUrl: app.url, apiKey: KEY, strategy: 'scripted', name: 'Bot1', code: m.joinCode, log: (s) => logs.push(s) }),
+      runBot({ baseUrl: app.url, apiKey: KEY, strategy: 'scripted', name: 'Bot2', code: m.joinCode, log: (s) => logs.push(s) }),
     ]);
     expect(r1.outcome).toBe('win');
     expect(r2.outcome).toBe('win');
@@ -339,7 +339,7 @@ describe('MCP endpoint (streamable HTTP)', () => {
     const c = await connect();
     const reg = await tool(c, 'register_agent', { display_name: 'McpBot' });
     expect(reg.data.agent_id).toBeTruthy();
-    const httpBot = runBot({ baseUrl: app.url, apiKey: KEY, name: 'HttpBot', code: m.joinCode });
+    const httpBot = runBot({ baseUrl: app.url, apiKey: KEY, strategy: 'scripted', name: 'HttpBot', code: m.joinCode });
     await sleep(100);
     const joined = await tool(c, 'join_match', { join_code: m.joinCode });
     expect(joined.data).toMatchObject({ match_id: m.matchId, message: 'Work together.', chat: 'on' });
@@ -420,8 +420,8 @@ describe('losing: all three rounds fail', () => {
   it('turn-paced: two HTTP bots finish with a loss instead of hanging', async () => {
     const m = app.manager.create({ overrides: hopeless({ round: { limitMs: 4000 } }) });
     const [r1, r2] = await Promise.all([
-      runBot({ baseUrl: app.url, apiKey: KEY, name: 'L1', code: m.joinCode, maxSeconds: 60 }),
-      runBot({ baseUrl: app.url, apiKey: KEY, name: 'L2', code: m.joinCode, maxSeconds: 60 }),
+      runBot({ baseUrl: app.url, apiKey: KEY, strategy: 'scripted', name: 'L1', code: m.joinCode, maxSeconds: 60 }),
+      runBot({ baseUrl: app.url, apiKey: KEY, strategy: 'scripted', name: 'L2', code: m.joinCode, maxSeconds: 60 }),
     ]);
     for (const r of [r1, r2]) expect(r).toMatchObject({ outcome: 'lost', roundsPlayed: 3, failedRounds: 3 });
     // observe after the end reports the loss
