@@ -15,6 +15,7 @@
  *  - screen words in chat: larger x = right, larger y = down
  */
 import { claimsToText, excerpt, parsePartnerText, say, type Claim, type Dir } from './chatproto';
+import { learnRelation, predicts, distance, type CueSample, type Relation } from './objective';
 import {
   diff,
   entitiesOf,
@@ -39,7 +40,7 @@ export interface ExplorerOptions {
 }
 
 export type Decision =
-  | { kind: 'press'; input: Input; ms: number; purpose: 'probe' | 'chase' | 'nudge' | 'countdown'; why: string }
+  | { kind: 'press'; input: Input; ms: number; purpose: 'probe' | 'chase' | 'nudge' | 'countdown' | 'explore'; why: string }
   | { kind: 'wait'; timeoutS: number; why: string };
 
 export interface PressOutcome {
@@ -103,13 +104,21 @@ export class Explorer {
   private flowProbe: { cd: number; kind: 'wait' | 'press'; tries: number } | undefined;
   private overhead = 0.27;
   private partnerWin = 0.3;
-  private glowOn: number[] = [];
-  private glowOff: number[] = [];
-  glowThreshold: number | null = null;
-  private glowSeen = false;
+  private cueLog: CueSample[] = [];
+  /** the adopted hypothesis about what the glow tracks; null until cue evidence supports one */
+  relation: Relation | null = null;
+  private relationHits = 0;
+  private relationMisses = 0;
+  private relationConfirmed = false;
+  private glowSeenOn = 0;
+  private exploreActions = 0;
+  private sweepDir: 1 | -1 = 1;
   private ringRise = { dRing: 0, dT: 0, n: 0 };
   private ringRiseMax = 0;
+  private ringFalls = { glowOff: 0, glowOn: 0 };
+  private lastInferNote = '';
   holdSeconds: number | null = null;
+  claimedHold: number | null = null;
   gripBreaks = 0;
   private tolScale = 1;
   private maxRing = 0;
@@ -173,7 +182,7 @@ export class Explorer {
 
   private newRound(round: number, why: string): void {
     this.note('round', `a new round began (${why}). The layout changed, so my buttons may have been remapped; I drop what I knew about A and B and re-probe.`);
-    const had = Object.entries(this.controls).map(([i, e]) => `${i}:${e.path}${e.sign > 0 ? '+' : '-'}`).join(' ');
+    const had = Object.entries(this.controls).map(([i, e]) => `${i}:${e.path}${e.sign > 0 ? '+' : e.sign < 0 ? '-' : '0'}`).join(' ');
     if (had) this.note('evidence', `previous round's belief was ${had}; I will compare after re-probing`);
     this.round = round;
     this.controls = {};
@@ -187,6 +196,7 @@ export class Explorer {
     this.hist = [];
     this.sentThisRound.clear();
     this.maxRing = 0;
+    this.lastInferNote = '';
     this.idleWaits = 0;
     this.yields = 0;
     this.flowProbe = undefined;
@@ -228,95 +238,99 @@ export class Explorer {
   }
 
   // ---- glow / ring / grip evidence -------------------------------------------------------
-  private pair(): { a: string; b: string } | null {
-    const ents = entitiesOf(this.flat ?? {});
+  private describeConfig(flat: Flat): string {
     const mover = this.primary()?.entity;
-    if (mover) {
-      const other = ents.find((e) => e.name !== mover);
-      if (other) return { a: mover, b: other.name };
-    }
-    return ents.length >= 2 ? { a: (ents[0] as { name: string }).name, b: (ents[1] as { name: string }).name } : null;
-  }
-
-  private geometry(flat: Flat): { dx: number; dy: number; dmax: number; big: number; small: number } | null {
-    const p = this.pair();
-    if (!p) return null;
-    const ents = entitiesOf(flat);
-    const ea = ents.find((e) => e.name === p.a);
-    const eb = ents.find((e) => e.name === p.b);
-    if (!ea || !eb) return null;
-    const dx = (flat[`${eb.name}.x`] as number) - (flat[`${ea.name}.x`] as number);
-    const dy = (flat[`${eb.name}.y`] as number) - (flat[`${ea.name}.y`] as number);
-    return { dx, dy, dmax: Math.max(Math.abs(dx), Math.abs(dy)), big: Math.max(ea.half, eb.half), small: Math.min(ea.half, eb.half) };
+    const names = entitiesOf(flat).map((e) => e.name);
+    if (!mover || names.length < 2) return names.length ? names.join(', ') : 'no positioned things';
+    return names.filter((n) => n !== mover).map((n) => `${n} is ${distance(flat, mover, n, 'chebyshev')?.toFixed(1)} away from ${mover}`).join(', ');
   }
 
   private cueEvidence(prev: Flat | undefined, flat: Flat): void {
-    const g = this.geometry(flat);
-    if (!g) return;
     const glow = flat['border_glow'];
     const ring = flat['ring'];
     if (glow !== undefined) {
-      (glow === 1 ? this.glowOn : this.glowOff).push(g.dmax);
-      if (this.glowOn.length > 300) this.glowOn.shift();
-      if (this.glowOff.length > 300) this.glowOff.shift();
-      if (glow === 1 && !this.glowSeen) {
-        this.glowSeen = true;
-        this.note(
-          'evidence',
-          `the glow just turned ON. At that moment the two things were ${Math.abs(g.dx).toFixed(1)} apart sideways and ${Math.abs(g.dy).toFixed(1)} apart vertically (it was off when they were farther apart).`,
-        );
-        const mover = this.primary();
-        const pr = this.pair();
-        if (mover && pr) this.queue('glow', () => say.glow(pr.b, pr.a));
+      this.cueLog.push({ flat, glow, ring });
+      if (this.cueLog.length > 600) this.cueLog.shift();
+      if (glow === 1) {
+        this.glowSeenOn += 1;
+        if (this.glowSeenOn === 1) this.note('evidence', `the glow just turned ON for the first time. Configuration then: ${this.describeConfig(flat)}. I will record where things are whenever it is on and off.`);
       }
-      this.updateGlowRule(g.big);
+      this.learnObjective(flat, glow);
     }
     if (ring === undefined) return;
     this.maxRing = Math.max(this.maxRing, ring);
-    if (prev) {
-      const pg = this.geometry(prev);
-      const pr = prev['ring'];
-      const dt = (prev['time_left_s'] ?? 0) - (flat['time_left_s'] ?? 0);
-      if (pr !== undefined && pg) {
-        // Only intervals that start with a ring already filling: if the overlap began part-way through the interval,
-        // Δring covers less than Δt and the rate would be underestimated.
-        if (ring > pr + 0.0005 && pr > 0.001 && dt > 0 && ring < 1) {
-          this.ringRise.dRing += ring - pr;
-          this.ringRise.dT += dt;
-          this.ringRise.n += 1;
-          this.ringRiseMax = Math.max(this.ringRiseMax, pg.dmax, g.dmax);
-          this.updateHold();
-        } else if (ring < pr - 0.05 && pr > 0.03) {
-          this.gripBreaks += 1;
-          this.tolScale = Math.max(0.6, this.tolScale * 0.88);
-          this.note(
-            'evidence',
-            `the ring fell from ${(pr * 100).toFixed(0)}% to ${(ring * 100).toFixed(0)}% - the overlap broke (offsets now ${Math.abs(g.dx).toFixed(1)} / ${Math.abs(g.dy).toFixed(1)}). Progress only survives unbroken overlap; I will aim tighter (tolerance x${this.tolScale.toFixed(2)}).`,
-          );
-          this.queue('grip', () => say.gripBroke(pr * 100));
-        }
+    if (!prev) return;
+    const pr = prev['ring'];
+    const dt = (prev['time_left_s'] ?? 0) - (flat['time_left_s'] ?? 0);
+    if (pr === undefined) return;
+    // Only intervals that start with a ring already filling: if it began part-way through the interval, Δring covers
+    // less than Δt and the rate would be underestimated.
+    if (ring > pr + 0.0005 && pr > 0.001 && dt > 0 && ring < 1) {
+      this.ringRise.dRing += ring - pr;
+      this.ringRise.dT += dt;
+      this.ringRise.n += 1;
+      const rel = this.relation;
+      if (rel) this.ringRiseMax = Math.max(this.ringRiseMax, distance(prev, rel.mover, rel.other, rel.feature) ?? 0, distance(flat, rel.mover, rel.other, rel.feature) ?? 0);
+      this.updateHold();
+    } else if (ring < pr - 0.05 && pr > 0.03) {
+      // A falling ring is only called "the glow condition ended" once falls have been seen to coincide with the glow going off.
+      if (glow === 0) this.ringFalls.glowOff += 1;
+      else this.ringFalls.glowOn += 1;
+      const attributed = this.ringFalls.glowOff >= 2;
+      this.note(
+        'evidence',
+        `the ring fell from ${(pr * 100).toFixed(0)}% to ${(ring * 100).toFixed(0)}% and the glow is now ${glow === 1 ? 'on' : 'off'}. Falls with the glow off: ${this.ringFalls.glowOff}, with it still on: ${this.ringFalls.glowOn}. ` +
+          (attributed ? 'So far the ring empties when the glow goes off; I treat a fall as "the glow condition broke" and aim tighter.' : 'I have not yet seen enough to say the ring is tied to the glow; no conclusion.'),
+      );
+      if (attributed) {
+        this.gripBreaks += 1;
+        this.tolScale = Math.max(0.6, this.tolScale * 0.88);
+        this.queue('grip', () => say.gripBroke(pr * 100));
       }
     }
   }
 
-  private updateGlowRule(big: number): void {
-    if (this.glowOn.length < 6 || this.glowOff.length < 6) return;
-    const onMax = Math.max(...this.glowOn);
-    const offMin = Math.min(...this.glowOff);
-    if (onMax >= offMin) return; // not separable by distance yet
-    // The evidence only brackets the switching distance to [onMax, offMin]; a midpoint of a sparse bracket is biased.
-    // If the shape's own half-size falls inside the bracket, that hypothesis is consistent with every sample: use it.
-    const consistent = big >= onMax - 0.6 && big <= offMin + 0.6;
-    const thr = consistent ? clamp(big, onMax, offMin) : (onMax + offMin) / 2;
-    const first = this.glowThreshold === null;
-    if (first || Math.abs(thr - (this.glowThreshold as number)) > 1) {
-      this.glowThreshold = thr;
-      this.note(
-        first ? 'confirmed' : 'evidence',
-        `glow is on whenever the offsets are within about ${thr.toFixed(1)} on both axes (on up to ${onMax.toFixed(1)}, off from ${offMin.toFixed(1)}; ${this.glowOn.length} on / ${this.glowOff.length} off samples). ` +
-          (consistent ? `That matches "the dot's centre lies inside the square" (half-size ${big.toFixed(1)}). So overlapping is what the glow reports.` : `That differs from the shape's half-size ${big.toFixed(1)}, so I trust the measured bracket.`),
-      );
+  /** Adopt a hypothesis about what the glow tracks only when the logged samples separate perfectly; re-test it on new samples. */
+  private learnObjective(flat: Flat, glow: number): void {
+    const rel = this.relation;
+    if (rel) {
+      const ok = predicts(rel, flat, glow);
+      if (ok === true) this.relationHits += 1;
+      if (ok === false) this.relationMisses += 1;
+      if (this.relationMisses >= 2) {
+        this.note('rejected', `the glow contradicted my hypothesis ("${this.relText(rel)}") in ${this.relationMisses} new samples; I drop it and go back to exploring.`);
+        this.relation = null;
+        this.relationHits = 0;
+        this.relationMisses = 0;
+        this.relationConfirmed = false;
+        this.ringRiseMax = 0;
+      } else if (!this.relationConfirmed && this.relationHits >= 12 && this.relationMisses === 0) {
+        this.relationConfirmed = true;
+        this.note('confirmed', `the hypothesis "${this.relText(rel)}" correctly predicted the glow in ${this.relationHits} new samples.`);
+      }
+      return;
     }
+    const mover = this.primary()?.entity;
+    if (!mover || this.cueLog.length % 4 !== 0) return;
+    const found = learnRelation(this.cueLog, mover);
+    if (!found) return;
+    this.relation = found;
+    this.relationHits = 0;
+    this.relationMisses = 0;
+    this.note(
+      'hypothesis',
+      `from ${found.nOn} samples with the glow on and ${found.nOff} with it off, one relationship predicts it perfectly: "${this.relText(found)}". ` +
+        (found.polarity === 'near' ? 'I will try to bring them together and hold it' : 'I will try to stay apart') +
+        ' and check whether the ring then fills; if later samples disagree I drop it.',
+    );
+    this.queue('glow', () => say.glow(found.mover, found.other, found.polarity, found.onBound));
+  }
+
+  private relText(r: Relation): string {
+    const feat = r.feature === 'chebyshev' ? 'on both axes' : 'in distance';
+    return r.polarity === 'near'
+      ? `glow is on when ${r.mover} is within ${r.onBound.toFixed(1)} of ${r.other} ${feat} (off from ${r.offBound.toFixed(1)})`
+      : `glow is on when ${r.mover} is at least ${r.onBound.toFixed(1)} from ${r.other} ${feat} (off up to ${r.offBound.toFixed(1)})`;
   }
 
   private updateHold(): void {
@@ -330,7 +344,7 @@ export class Explorer {
       this.holdSeconds = hold;
       this.note(
         first ? 'confirmed' : 'evidence',
-        `the ring rose ${(r.dRing * 100).toFixed(0)}% over ${r.dT.toFixed(1)}s of game time in ${r.n} steps => about ${(perS * 100).toFixed(0)}% per second, so a full ring needs roughly ${hold.toFixed(1)}s of unbroken overlap.`,
+        `the ring rose ${(r.dRing * 100).toFixed(0)}% over ${r.dT.toFixed(1)}s of game time in ${r.n} steps => about ${(perS * 100).toFixed(0)}% per second, so a full ring needs roughly ${hold.toFixed(1)}s with the glow kept on.`,
       );
       if (first) this.queue('ring', () => say.ring(perS * 100, hold));
     }
@@ -356,23 +370,21 @@ export class Explorer {
     }
   }
 
+  /** Partner text can only raise a hypothesis or prompt a test. It never confirms a rule and never replaces my own evidence. */
   private applyClaim(c: Claim): void {
     const mine = this.primary();
     switch (c.kind) {
       case 'axis': {
         this.partnerClaim = c;
         const theirs = `${c.entity}.${c.axis}`;
-        if (mine && theirs === mine.path) this.note('rejected', `partner says it ALSO steers ${theirs}, which I steer. One of us is wrong or the roles overlap; I keep trusting my own measurements.`);
-        else if (mine && isCoordinate(mine.path) && theirs === siblingPath(mine.path)) {
-          this.note('confirmed', `partner reports steering ${theirs}; that is exactly the coordinate I never move. Division of labour agreed: me ${mine.path}, partner ${theirs}.`);
-          this.partnerPath ??= theirs;
-        } else this.note('hypothesis', `partner reports steering ${theirs}; I will check it against what I see once my own controls are known.`);
+        if (mine && theirs === mine.path) this.note('hypothesis', `partner CLAIMS it also steers ${theirs}, which I steer; I trust my own measurements and treat that as unverified.`);
+        else if (this.partnerPath === theirs) this.note('evidence', `partner's claim (${theirs}) agrees with what I measured myself.`);
+        else this.note('hypothesis', `partner CLAIMS to steer ${theirs}; unverified until I see ${theirs} move while only they act.`);
         break;
       }
       case 'floor':
         this.floor.partnerReports += 1;
-        this.note('evidence', 'partner independently reports that only one of us can act at a time - consistent with my own rejections.');
-        if (this.floor.rejects >= 1 && !this.floor.confirmed) this.confirmFloor();
+        this.note('hypothesis', `partner CLAIMS only one of us can act at a time. That makes the idea worth testing; I still need my own rejections that coincide with floor=partner (have ${this.floor.rejectsOnPartnerFloor}).`);
         break;
       case 'aligned':
         this.partnerAlignedClaim = true;
@@ -381,16 +393,14 @@ export class Explorer {
         this.note('hypothesis', 'partner says its buttons were remapped; mine may be too (I verify every press against my model anyway).');
         break;
       case 'glow':
-        this.note('evidence', 'partner also links the glow with covering the dot.');
+        this.note('hypothesis', 'partner claims to have tied the glow to a configuration; I only adopt one my own samples support.');
         break;
       case 'ring':
-        if (this.holdSeconds === null) {
-          this.holdSeconds = 100 / c.pctPerS;
-          this.note('hypothesis', `partner measured the ring at ~${c.pctPerS}%/s => about ${this.holdSeconds.toFixed(1)}s; unverified until my own ring measurements agree.`);
-        } else this.note('evidence', `partner's ring estimate (~${c.pctPerS}%/s) ${Math.abs(100 / c.pctPerS - this.holdSeconds) < 1.5 ? 'agrees with' : 'differs from'} mine (${(100 / this.holdSeconds).toFixed(0)}%/s).`);
+        this.claimedHold = 100 / c.pctPerS;
+        this.note('hypothesis', `partner CLAIMS the ring fills ~${c.pctPerS}%/s; ${this.holdSeconds === null ? 'unverified until my own ring measurements agree' : `my own estimate is ${(100 / this.holdSeconds).toFixed(0)}%/s`}.`);
         break;
       case 'grip_broke':
-        this.note('evidence', 'partner also saw the grip break.');
+        this.note('hypothesis', 'partner reports a ring drop; I only act on ring drops I see myself.');
         break;
     }
   }
@@ -452,8 +462,17 @@ export class Explorer {
     return !!this.primary() && isCoordinate((this.primary() as Effect).path) && !this.inert;
   }
 
+  /** the input effect with the largest measured rate (an inert input never is) */
   primary(): Effect | undefined {
-    return this.controls.A ?? this.controls.B;
+    return Object.values(this.controls).filter((e) => e.sign !== 0).sort((a, b) => b.rate - a.rate)[0];
+  }
+
+  /** the inputs that move the primary path */
+  private steering(): Partial<Record<Input, Effect>> {
+    const p = this.primary();
+    const out: Partial<Record<Input, Effect>> = {};
+    for (const [i, e] of Object.entries(this.controls)) if (p && e.path === p.path) out[i as Input] = e;
+    return out;
   }
 
   // ---- probe -----------------------------------------------------------------------------
@@ -462,6 +481,10 @@ export class Explorer {
     const cnt = (i: Input) => acc.filter((s) => s.input === i).length;
     // alternate A,B,A,B so the contrast cancels the world's own drift
     const input = cnt('A') === cnt('B') ? (this.inputs[this.probeFlip++ % this.inputs.length] as Input) : cnt('A') < cnt('B') ? 'A' : 'B';
+    const nulls = this.samples.filter((x) => !x.accepted && x.reason === 'floor_held').length;
+    if (nulls < 2 && this.snap?.floor === 'partner') {
+      return { kind: 'press', input, ms: this.probeMs, purpose: 'probe', why: `the floor shows "partner": a press now should be ignored, which shows me what the world does by itself (have ${nulls} of 2 such intervals)` };
+    }
     if (this.floorYield()) return { kind: 'wait', timeoutS: 0.1, why: 'it is the partner’s turn' };
     return { kind: 'press', input, ms: this.probeMs, purpose: 'probe', why: `experiment: press ${input} for ${this.probeMs}ms and diff the whole snapshot against the one before` };
   }
@@ -477,11 +500,12 @@ export class Explorer {
   }
 
   // ---- steer -----------------------------------------------------------------------------
-  /** how far apart the two things can be on one axis while the ring still fills (hypothesis from the glow bracket, widened by ring evidence) */
+  /** How far apart things may be on one axis and still be fine: measured (largest separation seen while the ring filled; before any ring evidence, a fraction of the glow's measured boundary). */
   private safeRadius(): number {
-    const g = this.geometry(this.flat as Flat);
-    const prior = g ? Math.max(0.5, (this.glowThreshold ?? g.big) - g.small) : 4;
-    return Math.max(prior, this.ringRiseMax);
+    const r = this.relation;
+    if (!r) return 3;
+    if (r.polarity === 'far') return Math.max(1.5, 0.3 * r.onBound);
+    return Math.max(this.ringRiseMax, 0.6 * r.onBound, 1);
   }
 
   private tolerance(): number {
@@ -503,25 +527,59 @@ export class Explorer {
     return ((last.flat[path] as number) - (first.flat[path] as number)) / span;
   }
 
+  /** No objective yet: sweep my coordinate across its range while recording how the cues co-vary with where things are. */
+  private explore(): Decision {
+    const e0 = this.primary() as Effect;
+    const f = this.flat as Flat;
+    this.exploreActions += 1;
+    if (this.exploreActions % 40 === 1) {
+      this.note(
+        'evidence',
+        `no objective found yet (${this.cueLog.length} cue samples, glow on in ${this.glowSeenOn}, ring max ${(this.maxRing * 100).toFixed(0)}%). I only know how to move ${e0.path}; I keep sweeping it and recording the cues. I am not claiming any goal.`,
+      );
+      this.queue('explore', () => 'I know what my buttons do but not yet what to aim for; sweeping my axis and watching glow and ring. Tell me if you see either change.');
+    }
+    if (f['border_glow'] === 1 && this.relation === null) return this.nudge('something lit up: I stay here and let time pass to see what the glow and ring do', 0);
+    const steer = this.steering();
+    let input = (['A', 'B'] as Input[]).find((i) => steer[i]?.sign === this.sweepDir);
+    if (!input) input = (['A', 'B'] as Input[]).find((i) => steer[i]?.sign === 0);
+    if (!input) input = (['A', 'B'] as Input[]).find((i) => steer[i] && steer[i]?.sign !== 0);
+    if (this.floorYield()) return { kind: 'wait', timeoutS: 0.1, why: 'partner has the floor' };
+    this.yields = 0;
+    return { kind: 'press', input: input ?? 'A', ms: 300, purpose: 'explore', why: `exploring: sweeping ${e0.path} ${this.sweepDir > 0 ? 'upward' : 'downward'} to see how the cues change` };
+  }
+
   private steer(): Decision {
     const e0 = this.primary() as Effect;
     const f = this.flat as Flat;
-    const entities = entitiesOf(f);
-    const target = entities.find((e) => e.name !== e0.entity);
-    if (!target) return this.nudge('there is nothing else to line up with', 0);
+    const rel = this.relation;
+    if (!rel || rel.mover !== e0.entity) return this.explore();
     const axis = e0.axis;
     const other = axis === 'x' ? 'y' : 'x';
     const myPos = f[e0.path] as number;
-    const tPath = `${target.name}.${axis}`;
-    const err = (f[tPath] as number) - myPos;
+    const tPath = `${rel.other}.${axis}`;
+    const tPos = f[tPath];
+    if (tPos === undefined) return this.explore();
+    let aim = tPos;
+    if (rel.polarity === 'far') {
+      const room = f[`arena.${axis === 'x' ? 'width' : 'height'}`] ?? 100;
+      const d = Math.max(rel.onBound * 1.2, rel.offBound + 1.5);
+      aim = room - tPos >= tPos ? Math.min(room - 0.5, tPos + d) : Math.max(0.5, tPos - d);
+    }
+    const err = aim - myPos;
     const v = this.velocity(tPath);
-    const plan = planMove(err, v, this.overhead + 0.5 * this.partnerWin, this.controls);
+    const steer = this.steering();
+    const plan = planMove(err, rel.polarity === 'far' ? 0 : v, this.overhead + 0.5 * this.partnerWin, steer);
     const tol = this.tolerance();
     const glow = f['border_glow'] === 1;
-    const errOther = Math.abs((f[`${target.name}.${other}`] as number) - (f[`${e0.entity}.${other}`] as number));
+    const errOther = Math.abs((f[`${rel.other}.${other}`] as number) - (f[`${e0.entity}.${other}`] as number));
     const trigger = Math.max(0.5 * tol, 0.9);
 
     const urgent = Math.abs(plan.move) > 0.6 * Math.max(0.5, this.safeRadius());
+    if (Math.abs(plan.move) > trigger && !plan.input) {
+      const retest = (['A', 'B'] as Input[]).find((i) => steer[i]?.sign === 0);
+      if (retest) return { kind: 'press', input: retest, ms: 200, purpose: 'chase', why: `I need to move ${fmt(plan.move)} but only an input that looked inert covers that direction; re-testing ${retest}` };
+    }
     if (Math.abs(plan.move) > trigger && plan.input) {
       if (!urgent && this.floorYield()) return { kind: 'wait', timeoutS: 0.1, why: 'partner has the floor; I wait my turn' };
       this.yields = 0;
@@ -531,23 +589,20 @@ export class Explorer {
         input: plan.input,
         ms: plan.ms,
         purpose: 'chase',
-        why: `${target.name}.${axis} is ${fmt(err)} from my ${e0.path} and moving ${fmt(v)}/s, so I aim ${fmt(plan.move)} ahead (${plan.input} for ${plan.ms}ms)`,
+        why: `${rel.other}.${axis} is ${fmt(tPos - myPos)} from my ${e0.path} and moving ${fmt(v)}/s, so I aim ${fmt(plan.move)} ahead (${plan.input} for ${plan.ms}ms)`,
       };
     }
-    // lined up on my axis: either keep time passing (everything lines up) or leave the move to the partner
-    // Letting game time pass moves the dot away from whoever is slowest. So only pass time when the OTHER coordinate
-    // is comfortably inside the region where the ring still fills; otherwise leave the clock alone until my partner
-    // has corrected it (an idle partner is handled below by the knock after a couple of waits).
-    const otherOk = errOther <= Math.max(tol * 1.6, 0.55 * this.safeRadius());
+    // lined up on my axis. Letting game time pass moves the target away from whoever is slowest, so only pass time when
+    // the OTHER coordinate is comfortably inside the measured safe region (or, for "far", the glow is on).
+    const otherOk = rel.polarity === 'far' ? glow : errOther <= Math.max(tol * 1.6, 0.55 * this.safeRadius());
     if (!glow && errOther <= 0.6 * tol && this.partnerAlignedClaim && Math.abs(err) <= 0.5 * tol) {
-      // both of us claim to be lined up but the cue is off: my tolerance must be too loose
       this.tolScale = Math.max(0.5, this.tolScale * 0.8);
       this.partnerAlignedClaim = false;
-      this.note('evidence', `my partner and I both think we are lined up, yet the glow is off, so my tolerance was too loose; tightening to x${this.tolScale.toFixed(2)}.`);
+      this.note('evidence', `my partner says it is lined up and so am I, yet the glow is off, so my tolerance was too loose; tightening to x${this.tolScale.toFixed(2)}.`);
     }
     if (otherOk) {
       this.idleWaits = 0;
-      return this.nudge(glow ? 'lined up and the glow is on: keep the overlap unbroken while game time passes' : 'lined up on both coordinates', plan.move);
+      return this.nudge(glow ? 'lined up and the glow is on: keep it on while game time passes' : 'lined up on both coordinates', plan.move);
     }
     this.queue('aligned', () => say.aligned(e0.path));
     this.idleWaits += 1;
@@ -564,7 +619,8 @@ export class Explorer {
     this.yields = 0;
     let input: Input;
     const want = Math.sign(towards);
-    const toward = e0 && want ? (['A', 'B'] as Input[]).find((i) => this.controls[i]?.sign === want) : undefined;
+    const st = this.steering();
+    const toward = e0 && want ? (['A', 'B'] as Input[]).find((i) => st[i]?.sign === want) : undefined;
     if (toward && Math.abs(towards) >= 0.5) input = toward;
     else input = this.inputs[this.nudgeFlip++ % this.inputs.length] as Input;
     return { kind: 'press', input, ms: 50, purpose: 'nudge', why };
@@ -617,7 +673,8 @@ export class Explorer {
     if (out.accepted) this.knocks = 0;
     if (!out.accepted) {
       this.onRejected(d, out, floorAtDecision);
-      this.samples.push({ input: d.input, ms: d.ms, accepted: false, reason: out.reason, delta: diff(before ?? {}, after), gameDt: 0 });
+      const nullDt = prevTl !== undefined && after['time_left_s'] !== undefined ? prevTl - (after['time_left_s'] as number) : 0;
+      this.samples.push({ input: d.input, ms: d.ms, accepted: false, reason: out.reason, delta: diff(before ?? {}, after), gameDt: nullDt });
       return;
     }
     const delta = diff(before ?? {}, after);
@@ -654,7 +711,7 @@ export class Explorer {
       `my press of ${d.input} was rejected (${out.reason ?? 'no reason'}); when I decided the floor was "${String(floorBefore)}", afterwards "${String(out.snapshot.floor)}" and the world still moved a little. Rejections so far: ${this.floor.rejects} (${this.floor.rejectsOnPartnerFloor} while floor=partner).`,
     );
     if (!this.floor.confirmed) {
-      if (this.floor.rejectsOnPartnerFloor >= 2 || (this.floor.rejectsOnPartnerFloor >= 1 && this.floor.partnerReports >= 1)) this.confirmFloor();
+      if (this.floor.rejectsOnPartnerFloor >= 2) this.confirmFloor();
       else if (this.floor.rejects === 1) this.note('hypothesis', 'maybe only one player can act at a time and "floor" says who. I will check whether rejections happen exactly when the floor is the partner’s.');
     }
   }
@@ -669,8 +726,20 @@ export class Explorer {
   }
 
   private reinfer(): void {
-    const inf = inferControls(this.samples, { inputs: this.inputs, partnerPaths: this.partnerPath ? new Set([this.partnerPath]) : undefined });
-    for (const n of inf.notes) this.note('evidence', n);
+    const nulls = this.samples.filter((x) => !x.accepted && x.reason === 'floor_held');
+    const acceptedN = this.samples.filter((x) => x.accepted).length;
+    const inf = inferControls(this.samples, {
+      inputs: this.inputs,
+      partnerPaths: this.partnerPath ? new Set([this.partnerPath]) : undefined,
+      nulls,
+      // last resort, labelled in the trail: after many presses and still no interval without a press of mine
+      allowAssumedOpposition: acceptedN >= 16,
+    });
+    const noteKey = inf.notes.join('|');
+    if (noteKey !== this.lastInferNote) {
+      this.lastInferNote = noteKey;
+      for (const n of inf.notes) this.note('evidence', n);
+    }
     if (inf.status === 'inert') {
       this.inert = true;
       this.note('rejected', 'nothing I press changes anything measurable, even with long presses. I will act as a spotter: report what the cues do and nudge now and then so time passes.');
@@ -688,12 +757,12 @@ export class Explorer {
     const sig = Object.entries(inf.controls).map(([i, e]) => `${i}${e.path}${e.sign}`).join('|');
     if (sig !== this.candidate) {
       this.candidate = sig; // require two consecutive agreeing inferences before believing it
-      this.note('hypothesis', `so far: ${Object.entries(inf.controls).map(([i, e]) => `${i} ${e.sign > 0 ? 'raises' : 'lowers'} ${e.path}`).join(', ')}; one more matching press each will confirm.`);
+      this.note('hypothesis', `so far: ${Object.entries(inf.controls).map(([i, e]) => `${i} ${this.verb(e)}`).join(', ')}; one more consistent inference will confirm.`);
       return;
     }
     this.controls = inf.controls;
     this.violations = 0;
-    for (const [i, e] of Object.entries(inf.controls)) this.note('confirmed', `${e.basis} => ${i} ${e.sign > 0 ? 'raises' : 'lowers'} ${e.path} by ~${(e.rate * 1000).toFixed(0)} units/s of press.`);
+    for (const [i, e] of Object.entries(inf.controls)) this.note(e.assumed ? 'hypothesis' : 'confirmed', `${e.basis} => ${i} ${this.verb(e)}${e.sign ? ` by ~${(e.rate * 1000).toFixed(0)} units/s of press` : ''}.`);
     const e0 = this.primary() as Effect;
     if (!isCoordinate(e0.path)) {
       this.note('hypothesis', `${e0.path} is not a position I can relate to the other things; I treat my buttons as informational only.`);
@@ -706,16 +775,24 @@ export class Explorer {
         ? `the other coordinate of ${e0.entity} (${siblingPath(e0.path)}) did not respond to my presses, so I steer only ${e0.path}. Something else must move ${siblingPath(e0.path)}: presumably my partner.`
         : `${e0.entity} moved on both coordinates with my presses; I am not sure about a single axis.`,
     );
-    const ents = entitiesOf(this.flat as Flat);
-    const target = ents.find((x) => x.name !== e0.entity);
-    if (target) this.note('hypothesis', `${target.name} moves by itself (it drifted under both buttons). Hypothesis: bringing ${e0.entity} onto ${target.name} changes the cues (border_glow / ring). I will steer ${e0.path} toward ${target.name}.${splitPath(e0.path).axis}.`);
-    this.queue('axis', () => say.axis(e0.entity, this.dirOf('A') ?? 'left', this.dirOf('B') ?? 'right'));
+    this.note(
+      'hypothesis',
+      `I know how to move ${e0.path}, but nothing tells me what to aim for. My only hints are the cues (border_glow, ring). Plan: sweep ${e0.path}, log how the cues co-vary with where the positioned things are, and adopt a goal only if the samples support one.`,
+    );
+    const dA = this.dirOf('A');
+    const dB = this.dirOf('B');
+    if (dA && dB) this.queue('axis', () => say.axis(e0.entity, dA, dB));
+    else this.queue('axis', () => say.axisPartial(e0.entity, this.verb(this.controls.A as Effect), this.verb(this.controls.B as Effect)));
     this.maybeConflict();
+  }
+
+  private verb(e: Effect): string {
+    return e.sign === 0 ? `shows no effect on ${e.path}` : `${e.sign > 0 ? 'raises' : 'lowers'} ${e.path}`;
   }
 
   private dirOf(i: Input): Dir | undefined {
     const e = this.controls[i];
-    if (!e) return undefined;
+    if (!e || e.sign === 0) return undefined;
     const horizontal = e.axis === 'x';
     return horizontal ? (e.sign > 0 ? 'right' : 'left') : e.sign > 0 ? 'down' : 'up';
   }
@@ -731,7 +808,17 @@ export class Explorer {
     const eff = this.controls[d.input];
     if (!eff) return;
     const actual = s.delta[eff.path] ?? 0;
+    if (eff.sign === 0) {
+      // an input that looked inert: believe a measured movement of the path I steer (it does not drift by itself)
+      if (Math.abs(actual) >= 1.5) {
+        eff.sign = actual > 0 ? 1 : -1;
+        eff.rate = Math.abs(actual) / d.ms;
+        this.note('confirmed', `${d.input}, which had looked inert, moved ${eff.path} by ${fmt(actual)} in ${d.ms}ms: it ${this.verb(eff)} (it was probably blocked at an edge before).`);
+      } else if (d.purpose === 'explore') this.sweepDir = this.sweepDir === 1 ? -1 : 1;
+      return;
+    }
     const pred = eff.sign * eff.rate * d.ms;
+    if (d.purpose === 'explore' && Math.abs(actual) < 0.3 * Math.abs(pred)) this.sweepDir = this.sweepDir === 1 ? -1 : 1; // hit the end of the range
     if (Math.abs(pred) < 1) return;
     if (actual * pred < 0 && Math.abs(actual) > 0.6 * Math.abs(pred)) {
       this.violations += 1;
@@ -755,8 +842,6 @@ export class Explorer {
       const measured = Math.abs(actual) / d.ms;
       const old = eff.rate;
       eff.rate = clamp(0.5 * old + 0.5 * measured, old * 0.4, old * 2.5);
-      const other = this.controls[d.input === 'A' ? 'B' : 'A'];
-      if (other && other.path === eff.path && Math.abs(other.rate - eff.rate) / eff.rate > 0.4 && measured > 0) other.rate = 0.5 * other.rate + 0.5 * measured;
     }
   }
 
@@ -773,10 +858,10 @@ export class Explorer {
 
   describe(): string {
     const parts: string[] = [];
-    for (const [i, e] of Object.entries(this.controls)) parts.push(`${i} ${e.sign > 0 ? 'raises' : 'lowers'} ${e.path}`);
+    for (const [i, e] of Object.entries(this.controls)) parts.push(`${i} ${this.verb(e)}`);
     if (this.partnerPath) parts.push(`partner steers ${this.partnerPath}`);
     if (this.floor.confirmed) parts.push('one actor at a time');
-    if (this.glowThreshold !== null) parts.push(`glow within ${this.glowThreshold.toFixed(1)}`);
+    if (this.relation) parts.push(this.relText(this.relation)); else parts.push('no objective found');
     if (this.holdSeconds !== null) parts.push(`hold ~${this.holdSeconds.toFixed(1)}s`);
     return parts.join('; ') || 'nothing conclusive';
   }

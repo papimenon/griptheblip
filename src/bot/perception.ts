@@ -80,19 +80,23 @@ export interface Effect {
   path: string;
   entity: string;
   axis: string;
-  sign: 1 | -1;
-  /** units of `path` per ms of press */
+  /** direction of the measured absolute effect; 0 = this input showed no effect (inert, or blocked at an edge) */
+  sign: 1 | -1 | 0;
+  /** |units of `path| per ms of press (0 when inert) */
   rate: number;
   /** true when the sibling axis of the same entity did not move (I only steer one axis) */
   singleAxis: boolean;
   /** how this was concluded, for the transcript */
   basis: string;
+  /** true when the sign was NOT measured but assumed (fallback, see inferByContrast) */
+  assumed?: boolean;
 }
 
 export interface Inference {
   status: 'confirmed' | 'need_more' | 'inert';
   controls: Partial<Record<Input, Effect>>;
   notes: string[];
+  assumedOpposition?: boolean;
 }
 
 const median = (xs: number[]): number => {
@@ -108,119 +112,142 @@ const mad = (xs: number[]): number => {
 
 export interface InferOptions {
   inputs: Input[];
-  /** coordinate paths a partner is believed to move (tie-break only) */
+  /** coordinate paths a partner is believed to move (it cannot be what my buttons move: set aside) */
   partnerPaths?: Set<string>;
   /** smallest change (in snapshot units) that counts as an effect */
   minEffect?: number;
+  /**
+   * Intervals in which the world advanced but none of my presses took effect (rejected presses): the only way to see
+   * what the world does by itself. Needed to turn "A and B differ" into absolute effects.
+   */
+  nulls?: Sample[];
+  /** last resort when no such interval could be obtained: assume the two buttons oppose each other (labelled `assumed`) */
+  allowAssumedOpposition?: boolean;
 }
 
 /**
- * Which numeric path does each input move, in which direction, how fast?
- *
- * The world also moves by itself (the dot drifts), so a raw delta proves nothing. We press each
- * input several times with the SAME duration and look at the CONTRAST between inputs: whatever
- * moves the same way under A and under B (drift, clocks) cancels, whatever flips with the input
- * is caused by it. An input that does nothing (e.g. blocked) shows up as a one-sided contrast.
+ * Which numeric path does each input move, in which direction, how fast? Each input is judged on its OWN:
+ * the displacement of every path during an accepted press, minus what the world does by itself over the same game time
+ * (estimated from observe-only intervals), per ms of press. Nothing assumes the two buttons oppose each other: they may
+ * move the same way at different speeds, one may do nothing, or each may move a different thing.
  */
 export function inferControls(samples: Sample[], o: InferOptions): Inference {
   const notes: string[] = [];
-  const minEffect = o.minEffect ?? 1.2;
+  const minEffect = o.minEffect ?? 1.5;
   const accepted = samples.filter((s) => s.accepted);
-  if (!accepted.length) return { status: 'need_more', controls: {}, notes: ['no accepted presses yet'] };
-  // Only compare presses of equal duration: the drift part of a delta does not scale with it.
+  const per: Record<string, Sample[]> = {};
+  for (const i of o.inputs) per[i] = accepted.filter((s) => s.input === i);
+  const fewest = Math.min(...o.inputs.map((i) => (per[i] as Sample[]).length));
+  if (fewest < 2) return { status: 'need_more', controls: {}, notes: [`need 2 accepted presses of each input (have ${o.inputs.map((i) => `${i}:${(per[i] as Sample[]).length}`).join(' ')})`] };
+  const nulls = (o.nulls ?? []).filter((n) => n.gameDt > 0.1);
+  if (nulls.length < 2) {
+    if (o.allowAssumedOpposition) return inferByContrast(samples, o);
+    return { status: 'need_more', controls: {}, notes: [`to tell what my buttons do from what the world does by itself I need intervals where my press had no effect (have ${nulls.length} of 2)`] };
+  }
+
+  const paths = new Set<string>();
+  for (const s of accepted) for (const k of Object.keys(s.delta)) paths.add(k);
+  const drift: Record<string, number> = {};
+  for (const p of paths) drift[p] = median(nulls.map((n) => (n.delta[p] ?? 0) / n.gameDt));
+  const rates = (i: Input, p: string): number[] => (per[i] as Sample[]).map((s) => ((s.delta[p] ?? 0) - (drift[p] as number) * s.gameDt) / s.ms);
+
+  interface Pick { path: string; m: number; sib: number }
+  const picks: Partial<Record<Input, Pick>> = {};
+  const unclear: string[] = [];
+  for (const i of o.inputs) {
+    const n = (per[i] as Sample[]).length;
+    const medMs = median((per[i] as Sample[]).map((s) => s.ms));
+    let ranked = [...paths].map((p) => ({ p, rs: rates(i, p) })).map((r) => ({ ...r, m: median(r.rs), noise: mad(r.rs) }));
+    if (o.partnerPaths?.size) ranked = ranked.filter((r) => !o.partnerPaths?.has(r.p));
+    ranked.sort((a, b) => Math.abs(b.m) - Math.abs(a.m));
+    const top = ranked[0];
+    if (!top || Math.abs(top.m) * medMs < minEffect) continue; // nothing measurable (yet)
+    const agree = top.rs.filter((r) => Math.sign(r) === Math.sign(top.m) && Math.abs(r) * medMs > 0.4 * minEffect).length;
+    if (Math.abs(top.m) < 2 * top.noise || agree / n < 0.66) {
+      unclear.push(`${i}: the change of ${top.p} is not consistent across presses`);
+      continue;
+    }
+    const second = ranked[1];
+    if (second && Math.abs(top.m) < 1.8 * Math.abs(second.m)) {
+      unclear.push(`${i}: ${top.p} (${(top.m * medMs).toFixed(1)}) vs ${second.p} (${(second.m * medMs).toFixed(1)}) cannot be told apart yet`);
+      continue;
+    }
+    const sibP = isCoordinate(top.p) ? siblingPath(top.p) : '';
+    const sibR = sibP && paths.has(sibP) ? median(rates(i, sibP)) : 0;
+    picks[i] = { path: top.p, m: top.m, sib: sibR };
+  }
+  notes.push(...unclear);
+  const found = o.inputs.filter((i) => picks[i]);
+  if (!found.length) {
+    const sure = unclear.length === 0 && fewest >= 3;
+    const long = Math.min(...o.inputs.flatMap((i) => (per[i] as Sample[]).map((s) => s.ms))) >= 500;
+    if (sure && long) {
+      notes.push(`neither input changed anything by more than ${minEffect} after subtracting the world's own drift`);
+      return { status: 'inert', controls: {}, notes };
+    }
+    return { status: 'need_more', controls: {}, notes };
+  }
+  // an input with no measurable effect is only called inert after three presses without ambiguity
+  const silent = o.inputs.filter((i) => !picks[i]);
+  if (silent.some((i) => (per[i] as Sample[]).length < 3) || unclear.length) return { status: 'need_more', controls: {}, notes };
+
+  const primaryPath = (picks[found.sort((a, b) => Math.abs((picks[b] as Pick).m) - Math.abs((picks[a] as Pick).m))[0] as Input] as Pick).path;
+  const controls: Partial<Record<Input, Effect>> = {};
+  for (const i of o.inputs) {
+    const pk = picks[i];
+    const { entity, axis } = splitPath(pk?.path ?? primaryPath);
+    const medMs = median((per[i] as Sample[]).map((s) => s.ms));
+    if (!pk) {
+      controls[i] = {
+        path: primaryPath, entity, axis, sign: 0, rate: 0, singleAxis: true,
+        basis: `${i} changed nothing measurable in ${(per[i] as Sample[]).length} presses (after subtracting the world's own drift); inert, or blocked at an edge - I will re-test it when I need that direction`,
+      };
+      notes.push(`${i} has no measurable effect; it may only be blocked at an edge right now`);
+      continue;
+    }
+    controls[i] = {
+      path: pk.path, entity, axis,
+      sign: pk.m >= 0 ? 1 : -1,
+      rate: Math.abs(pk.m),
+      singleAxis: Math.abs(pk.sib) < 0.3 * Math.abs(pk.m),
+      basis: `${i} moved ${pk.path} by ${pk.m >= 0 ? '+' : ''}${(pk.m * medMs).toFixed(1)} per ${Math.round(medMs)}ms press (median of ${(per[i] as Sample[]).length}, after subtracting the world's own drift measured over ${nulls.length} intervals without my press)`,
+    };
+  }
+  return { status: 'confirmed', controls, notes };
+}
+
+/**
+ * FALLBACK (explicitly labelled): without any interval in which my press had no effect, absolute effects cannot be
+ * separated from the world's drift, so assume the two buttons oppose each other and use their contrast.
+ */
+function inferByContrast(samples: Sample[], o: InferOptions): Inference {
+  const accepted = samples.filter((s) => s.accepted);
   const ms = (accepted[accepted.length - 1] as Sample).ms;
   const group = accepted.filter((s) => s.ms === ms);
   const per: Record<string, Sample[]> = {};
   for (const i of o.inputs) per[i] = group.filter((s) => s.input === i);
-  const fewest = Math.min(...o.inputs.map((i) => (per[i] as Sample[]).length));
-  if (fewest < 2) return { status: 'need_more', controls: {}, notes: [`need 2 accepted presses of each input at ${ms}ms (have ${o.inputs.map((i) => `${i}:${(per[i] as Sample[]).length}`).join(' ')})`] };
-
+  if (Math.min(...o.inputs.map((i) => (per[i] as Sample[]).length)) < 2) return { status: 'need_more', controls: {}, notes: ['need 2 equal-length presses of each input for the contrast fallback'] };
   const paths = new Set<string>();
   for (const s of group) for (const k of Object.keys(s.delta)) paths.add(k);
-  const med: Record<string, Record<string, number>> = {};
-  const noise: Record<string, Record<string, number>> = {};
-  for (const i of o.inputs) {
-    med[i] = {};
-    noise[i] = {};
-    for (const p of paths) {
-      const xs = (per[i] as Sample[]).map((s) => s.delta[p] ?? 0);
-      (med[i] as Record<string, number>)[p] = median(xs);
-      (noise[i] as Record<string, number>)[p] = mad(xs);
-    }
-  }
-  const ref: Record<string, number> = {};
-  for (const p of paths) ref[p] = o.inputs.reduce((a, i) => a + ((med[i] as Record<string, number>)[p] as number), 0) / o.inputs.length;
-  const eff = (i: Input, p: string): number => ((med[i] as Record<string, number>)[p] as number) - (ref[p] as number);
-
-  const best: Partial<Record<Input, { path: string; e: number; second: number }>> = {};
-  let ambiguous = '';
-  for (const i of o.inputs) {
-    let ranked = [...paths].map((p) => ({ p, e: eff(i, p) })).sort((a, b) => Math.abs(b.e) - Math.abs(a.e));
-    // What my partner is known to move cannot be what my buttons move: set it aside (it is the natural confound).
-    if (o.partnerPaths?.size) {
-      const mine = ranked.filter((r) => !o.partnerPaths?.has(r.p));
-      const first = ranked[0];
-      if (first && mine.length && mine[0] !== first && Math.abs(first.e) >= minEffect) notes.push(`${i}: ${first.p} also moved, but that is what my partner moves, so I attribute only ${(mine[0] as { p: string }).p} to my press`);
-      ranked = mine;
-    }
-    const top = ranked[0];
-    if (!top || Math.abs(top.e) < minEffect) continue;
-    const sampleNoise = (noise[i] as Record<string, number>)[top.p] as number;
-    if (Math.abs(top.e) < 2 * sampleNoise) {
-      ambiguous = `${i}: effect on ${top.p} (${top.e.toFixed(1)}) is within the scatter of repeated presses (${sampleNoise.toFixed(1)})`;
-      continue;
-    }
-    const agree = (per[i] as Sample[]).filter((s) => Math.sign((s.delta[top.p] ?? 0) - (ref[top.p] as number)) === Math.sign(top.e)).length;
-    if (agree / (per[i] as Sample[]).length < 0.66) {
-      ambiguous = `${i}: direction of ${top.p} is not consistent across presses`;
-      continue;
-    }
-    const pick = top;
-    const other = ranked.find((r) => r.p !== pick.p);
-    // the sibling axis of the same entity is the natural confound (partner steering it): compare against the runner-up
-    if (other && Math.abs(pick.e) < 1.8 * Math.abs(other.e)) {
-      ambiguous = `${i}: ${pick.p} (${pick.e.toFixed(1)}) vs ${other.p} (${other.e.toFixed(1)}) cannot be told apart yet`;
-      continue;
-    }
-    best[i] = { path: pick.p, e: pick.e, second: other ? Math.abs(other.e) : 0 };
-  }
-
-  const found = o.inputs.filter((i) => best[i]);
-  if (!found.length) {
-    const enough = fewest >= 3 && ms >= 500;
-    if (ambiguous) notes.push(ambiguous);
-    if (enough && !ambiguous) notes.push(`neither input changed anything by more than ${minEffect} at ${ms}ms`);
-    return { status: enough && !ambiguous ? 'inert' : 'need_more', controls: {}, notes };
-  }
-  const paths2 = new Set(found.map((i) => (best[i] as { path: string }).path));
-  if (paths2.size > 1) return { status: 'need_more', controls: {}, notes: [...notes, `inputs seem to affect different things (${[...paths2].join(', ')}); collecting more`] };
-  const path = [...paths2][0] as string;
-  const { entity, axis } = splitPath(path);
+  const med = (i: Input, p: string) => median((per[i] as Sample[]).map((s) => s.delta[p] ?? 0));
+  const ref = (p: string) => o.inputs.reduce((a, i) => a + med(i, p), 0) / o.inputs.length;
+  const eff = (i: Input, p: string) => med(i, p) - ref(p);
+  const best = (i: Input) => [...paths].map((p) => ({ p, e: eff(i, p) })).sort((a, b) => Math.abs(b.e) - Math.abs(a.e));
+  const ra = best(o.inputs[0] as Input);
+  const top = ra[0];
+  const second = ra[1];
+  const minEffect = o.minEffect ?? 1.5;
+  if (!top || Math.abs(top.e) < minEffect || (second && Math.abs(top.e) < 1.8 * Math.abs(second.e))) return { status: 'need_more', controls: {}, notes: ['contrast fallback: no clear winner yet'] };
+  const { entity, axis } = splitPath(top.p);
   const controls: Partial<Record<Input, Effect>> = {};
-  const biggest = Math.max(...o.inputs.map((j) => Math.abs((med[j] as Record<string, number>)[path] as number)));
-  const anyBlocked = o.inputs.some((j) => Math.abs((med[j] as Record<string, number>)[path] as number) < 0.3 * biggest);
   for (const i of o.inputs) {
-    const e = eff(i, path);
-    const raw = (med[i] as Record<string, number>)[path] as number;
-    const sib = isCoordinate(path) ? siblingPath(path) : '';
-    const sibMoved = sib && paths.has(sib) ? Math.abs(eff(i, sib)) : 0;
-    const blocked = Math.abs(raw) < 0.3 * Math.max(...o.inputs.map((j) => Math.abs((med[j] as Record<string, number>)[path] as number)));
-    // An input that barely moved anything alone is probably blocked; the contrast then only shows half of the real effect.
-    const magnitude = anyBlocked ? 2 * Math.abs(e) : Math.abs(e);
+    const e = eff(i, top.p);
     controls[i] = {
-      path,
-      entity,
-      axis,
-      sign: e >= 0 ? 1 : -1,
-      rate: magnitude / ms,
-      singleAxis: sibMoved < 0.3 * Math.abs(e),
-      basis: blocked
-        ? `${i} barely changed ${path} by itself (raw ${raw.toFixed(1)}); direction inferred from the contrast with the other input`
-        : `${i} changed ${path} by ${raw >= 0 ? '+' : ''}${raw.toFixed(1)} per ${ms}ms press, ${(per[i] as Sample[]).length} presses, contrast with the other input ${e >= 0 ? '+' : ''}${e.toFixed(1)}`,
+      path: top.p, entity, axis, sign: e >= 0 ? 1 : -1, rate: Math.abs(e) / ms, singleAxis: true, assumed: true,
+      basis: `ASSUMED (no observe-only interval was available): ${i} ${e >= 0 ? 'raises' : 'lowers'} ${top.p} by ${Math.abs(e).toFixed(1)} per ${ms}ms press, taking the two buttons to oppose each other`,
     };
-    if (blocked) notes.push(`${i} did almost nothing alone: maybe it pushes against a limit; I will re-check it once ${path} is away from the edge`);
   }
-  return { status: 'confirmed', controls, notes };
+  return { status: 'confirmed', controls, notes: ['using the labelled fallback that assumes the two buttons oppose each other'], assumedOpposition: true };
 }
 
 export interface MoveChoice {
