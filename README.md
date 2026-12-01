@@ -95,15 +95,17 @@ writes a **"what I believe and why" transcript** (`--verbose` prints it live; it
   did nothing), which the bot provokes on purpose by pressing while the floor shows "partner". Nothing assumes the two
   buttons oppose each other: they may move the same way at different speeds, one may be inert (or only blocked at an edge,
   which is re-tested when that direction is needed), or each may move a different thing. Only if no such interval can be
-  obtained after many presses does it fall back to *assuming* opposing buttons, and the transcript labels that `ASSUMED`.
+  obtained after 8 accepted presses does it fall back to *assuming* opposing buttons. That assumption stays visible: the transcript labels it `ASSUMED`, chat says "Not verified: A probably moves ... (I am assuming the two buttons oppose each other)", and the closing summary marks each such button `(ASSUMED, not verified)`. The bot keeps collecting rejected presses and, once it has measured intervals, replaces the assumption (`UPGRADE:` in the trail) and says so in chat ("Update: I could measure it now ...").
 * **Objective (what is the point?) is not programmed.** After learning its buttons it does not know what to aim for. It
   **sweeps** its coordinate across its range and logs, for every snapshot, where the positioned things are and what
   `border_glow` / `ring` show. A goal is adopted only when one relationship between the thing it steers and another
   positioned thing separates the glow-on samples from the glow-off samples (near or far, per-axis or straight-line distance,
   each other entity tried); the usable margin is the **measured** bracket around the switching distance, refined by every
   new sample, and the hypothesis is dropped if later samples contradict it. If no cue ever appears it keeps sweeping, says
-  "no objective found", and never claims success. A ring that falls is only called "the glow condition broke" once falls
-  have been seen to coincide with the glow going off. (Tests: cues hidden => it does not converge on the dot; glow tied to
+  "no objective found", and never claims success. The glow relation is a fit to within 0.25 units of overlap between
+  the on and off samples, not an exact predictor. A ring that falls is only called "the glow condition broke" while falls
+  with the glow off outnumber falls with it still on; a fall with the glow still on is logged as a contradiction and lowers
+  confidence instead. (Tests: cues hidden => it does not converge on the dot; glow tied to
   being *far* from the dot, or to a different entity, => it follows the evidence and wins.)
 * **Division of labour by discovery.** It notices its buttons move only one coordinate, and that the other coordinate moves
   while only the partner acts, and concludes the partner owns that one. Both bots say so in chat; nothing depends on the seat.
@@ -151,6 +153,11 @@ says "Hi, X here.". It learns the direction of A/B and nothing else. Keep it for
 `npx tsx scripts/bot-eval.ts --preset easy|standard|hard --seeds 10 [--first 1] [--parallel 5] [--out file]` plays
 seeded matches between two exploring bots on an in-process server (scratch port) through the real HTTP API; only the
 harness touches the server to pin the seed. Results are in the PR description.
+
+The runner paces itself: at most 4 `press` requests per second per bot (a sliding window under the server's 5/s policy),
+including deliberately provoked rejected presses, and it waits for budget *before* observing so that a decision is not made
+on a floor state that went stale while the press queued. (A fixed gap shorter than the floor's hold time, tried first,
+let one bot keep the floor and starve the other; see the PR description.)
 
 ## Rules as implemented
 
