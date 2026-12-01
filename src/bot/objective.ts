@@ -54,7 +54,10 @@ export function learnRelation(samples: CueSample[], mover: string, minOn = 4, mi
   const others = entitiesOf(last.flat).map((e) => e.name).filter((n) => n !== mover);
   let best: Relation | null = null;
   for (const other of others) {
+    // Prefer the simpler per-axis (chebyshev) description; only fall back to straight-line distance when it cannot separate the samples.
+    let perOther: Relation[] = [];
     for (const feature of ['chebyshev', 'euclid'] as Feature[]) {
+      if (perOther.length) break;
       const on: number[] = [];
       const off: number[] = [];
       for (const s of withGlow) {
@@ -67,14 +70,14 @@ export function learnRelation(samples: CueSample[], mover: string, minOn = 4, mi
       const onMin = Math.min(...on);
       const offMin = Math.min(...off);
       const offMax = Math.max(...off);
-      const candidates: Relation[] = [];
-      if (onMax < offMin + slack) candidates.push({ mover, other, feature, polarity: 'near', onBound: onMax, offBound: offMin, nOn: on.length, nOff: off.length, quality: (offMin - onMax) / spread });
-      if (onMin > offMax - slack) candidates.push({ mover, other, feature, polarity: 'far', onBound: onMin, offBound: offMax, nOn: on.length, nOff: off.length, quality: (onMin - offMax) / spread });
-      for (const c of candidates) if (!best || c.quality > best.quality) best = c;
+      if (onMax < offMin + slack) perOther.push({ mover, other, feature, polarity: 'near', onBound: onMax, offBound: offMin, nOn: on.length, nOff: off.length, quality: (offMin - onMax) / spread });
+      if (onMin > offMax - slack) perOther.push({ mover, other, feature, polarity: 'far', onBound: onMin, offBound: offMax, nOn: on.length, nOff: off.length, quality: (onMin - offMax) / spread });
     }
+    for (const c of perOther) if (!best || c.quality > best.quality) best = c;
   }
-  // a gap that is just rounding noise is not a relationship
-  return best && best.quality > 0.02 ? best : null;
+  // Separation (up to `slack`) of enough on- and off-samples is the criterion; a narrow gap just means the samples sit
+  // close to the boundary on both sides, which is the BEST evidence, so the gap size only ranks candidates.
+  return best;
 }
 
 /** does the glow reading of this sample agree with the relation? (distances inside the bracket's blind zone count as unknown) */

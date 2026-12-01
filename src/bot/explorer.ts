@@ -24,7 +24,6 @@ import {
   isCoordinate,
   planMove,
   siblingPath,
-  splitPath,
   type Effect,
   type Flat,
   type Input,
@@ -295,6 +294,15 @@ export class Explorer {
     const rel = this.relation;
     if (rel) {
       const ok = predicts(rel, flat, glow);
+      // every sample also tightens the measured bracket around the switching distance
+      const d = distance(flat, rel.mover, rel.other, rel.feature);
+      if (d !== null && ok !== false) {
+        if (rel.polarity === 'near') {
+          if (glow === 1) rel.onBound = Math.max(rel.onBound, d);
+          else rel.offBound = Math.min(rel.offBound, d);
+        } else if (glow === 1) rel.onBound = Math.min(rel.onBound, d);
+        else rel.offBound = Math.max(rel.offBound, d);
+      }
       if (ok === true) this.relationHits += 1;
       if (ok === false) this.relationMisses += 1;
       if (this.relationMisses >= 2) {
@@ -505,7 +513,8 @@ export class Explorer {
     const r = this.relation;
     if (!r) return 3;
     if (r.polarity === 'far') return Math.max(1.5, 0.3 * r.onBound);
-    return Math.max(this.ringRiseMax, 0.6 * r.onBound, 1);
+    // a straight-line bound covers diagonals, so per axis it is smaller by about sqrt(2)
+    return Math.max(this.ringRiseMax, 0.85 * r.onBound * (r.feature === 'euclid' ? 0.7 : 1), 1);
   }
 
   private tolerance(): number {

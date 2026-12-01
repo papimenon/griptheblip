@@ -22,7 +22,7 @@
  * Both only use the public HTTP agent API (the same seven verbs the MCP server exposes).
  */
 import { mkdirSync, appendFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Explorer, type Decision } from '../src/bot/explorer';
 import type { Snap } from '../src/bot/perception';
@@ -63,12 +63,16 @@ export interface BotResult {
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const isAbort = (e: unknown): boolean => e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError');
+/** hard cap for best-effort cleanup calls (leave_match) and host-side helpers */
+const CLEANUP_MS = 3000;
 
 export async function createMatch(baseUrl: string, preset = 'standard', extra: Json = {}): Promise<{ matchId: string; joinCode: string; spectatorToken: string }> {
   const res = await fetch(`${baseUrl}/api/matches`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ preset, ...extra }),
+    signal: AbortSignal.timeout(10_000),
   });
   if (!res.ok) throw new Error(`create failed: ${res.status}`);
   return (await res.json()) as { matchId: string; joinCode: string; spectatorToken: string };
@@ -77,24 +81,36 @@ export async function createMatch(baseUrl: string, preset = 'standard', extra: J
 export async function runBot(o: BotOptions): Promise<BotResult> {
   const log = o.log ?? (() => {});
   const strategy = o.strategy ?? 'explore';
+  const deadline = Date.now() + (o.maxSeconds ?? 300) * 1000;
+  /** every request is aborted at the overall deadline (cleanup calls get their own short cap), so nothing can hang past it */
   const call = async (tool: string, body: Json, agentId?: string): Promise<Json> => {
     const res = await fetch(`${o.baseUrl}/api/agent/${tool}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${o.apiKey}` },
       body: JSON.stringify({ ...body, ...(agentId ? { agent_id: agentId } : {}) }),
+      signal: AbortSignal.timeout(tool === 'leave_match' ? CLEANUP_MS : Math.max(1, deadline - Date.now())),
     });
     const data = (await res.json()) as Json;
     if (!res.ok && data.error && data.error !== 'rate_limited') throw new Error(`${tool}: ${data.error} ${data.message ?? ''}`);
     return data;
   };
 
-  const { agent_id: agentId } = await call('register_agent', { display_name: o.name });
-  const joined = await call('join_match', { join_code: o.code }, agentId);
-  const matchId = joined.match_id as string;
-  log(`${o.name}: joined ${matchId} (${joined.message}) chat=${joined.chat}`);
-
-  const ctx: PlayCtx = { o, log, call, agentId, matchId, joined };
-  return strategy === 'scripted' ? playScripted(ctx) : playExplore(ctx);
+  let agentId = '';
+  let matchId = '';
+  try {
+    agentId = (await call('register_agent', { display_name: o.name })).agent_id as string;
+    const joined = await call('join_match', { join_code: o.code }, agentId);
+    matchId = joined.match_id as string;
+    log(`${o.name}: joined ${matchId} (${joined.message}) chat=${joined.chat}`);
+    const ctx: PlayCtx = { o, log, call, agentId, matchId, joined, deadline };
+    return await (strategy === 'scripted' ? playScripted(ctx) : playExplore(ctx));
+  } catch (e) {
+    // the deadline aborted an in-flight request: report a timeout instead of hanging or crashing
+    if (!isAbort(e)) throw e;
+    log(`${o.name}: deadline reached while a request was in flight`);
+    if (matchId) await call('leave_match', { match_id: matchId }, agentId).catch(() => {});
+    return { matchId, agentId, outcome: 'timeout', presses: 0, strategy };
+  }
 }
 
 type Call = (tool: string, body: Json, agentId?: string) => Promise<Json>;
@@ -105,12 +121,12 @@ interface PlayCtx {
   agentId: string;
   matchId: string;
   joined: Json;
+  deadline: number;
 }
 
 /** The scripted baseline: the objective is hard-coded in the Solver. */
-async function playScripted({ o, log, call, agentId, matchId, joined }: PlayCtx): Promise<BotResult> {
+async function playScripted({ o, log, call, agentId, matchId, joined, deadline }: PlayCtx): Promise<BotResult> {
   const solver = new Solver();
-  const deadline = Date.now() + (o.maxSeconds ?? 300) * 1000;
   let presses = 0;
   let greeted = joined.chat !== 'on';
   let lastAction = 'start';
@@ -159,10 +175,9 @@ async function playScripted({ o, log, call, agentId, matchId, joined }: PlayCtx)
  * The exploring bot's loop. It only forwards what the seven tools return into the Explorer and executes the
  * Explorer's decisions; all beliefs live in src/bot/explorer.ts.
  */
-async function playExplore({ o, log, call, agentId, matchId, joined }: PlayCtx): Promise<BotResult> {
+async function playExplore({ o, log, call, agentId, matchId, joined, deadline }: PlayCtx): Promise<BotResult> {
   const ex = new Explorer({ name: o.name, chat: joined.chat === 'on' });
   ex.onTrail = (line) => o.transcript?.(line);
-  const deadline = Date.now() + (o.maxSeconds ?? 300) * 1000;
   let presses = 0;
   let lastSay = 0;
   let lastAction = 'start';
@@ -262,15 +277,22 @@ async function main(): Promise<void> {
     );
   }
   if (!code) throw new Error('pass --code <JOINCODE> or --create');
+  // the code ends up in a file name: allow nothing but [A-Za-z0-9_-]
+  if (!/^[A-Za-z0-9_-]{1,16}$/.test(code)) throw new Error('invalid join code (only letters, digits, _ and - are allowed)');
   const strategy = String(args.strategy ?? 'explore');
   if (strategy !== 'explore' && strategy !== 'scripted') throw new Error(`--strategy must be explore or scripted (got ${strategy})`);
   const verbose = !!args.verbose;
-  const file = typeof args.transcript === 'string' ? args.transcript : `data/transcripts/${name.replace(/[^\w.-]/g, '_')}-${code}.log`;
-  if (strategy === 'explore') {
-    mkdirSync(dirname(file), { recursive: true });
-    console.log(`Transcript ("what I believe and why"): ${file}${verbose ? '' : '  (add --verbose to print it live)'}`);
-  }
+  const base = resolve('data/transcripts');
+  const file = typeof args.transcript === 'string' ? resolve(args.transcript) : resolve(base, `${name.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 40)}-${code}.log`);
+  if (typeof args.transcript !== 'string' && !file.startsWith(base + sep)) throw new Error('transcript path escapes data/transcripts');
+  let made = false;
   const transcript = (line: string) => {
+    if (!made) {
+      // created lazily: the first trail line only exists after the bot has joined the match
+      mkdirSync(dirname(file), { recursive: true });
+      console.log(`Transcript ("what I believe and why"): ${file}${verbose ? '' : '  (add --verbose to print it live)'}`);
+      made = true;
+    }
     appendFileSync(file, line + '\n');
     if (verbose) console.log(line);
   };

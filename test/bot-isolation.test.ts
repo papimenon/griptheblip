@@ -43,7 +43,7 @@ describe('the bots only use what an agent can perceive', () => {
     }
   });
 
-  it('the exploring bot hard-codes no game numbers or goal vocabulary', () => {
+  it('lint: the exploring bot sources name no preset and no hold-time/size constants (a coarse check only: that discovery really depends on evidence is tested in explorer.test.ts)', () => {
     for (const f of ['src/bot/explorer.ts', 'src/bot/perception.ts', 'src/bot/chatproto.ts']) {
       const code = read(f).replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
       // no square size, blip speed, hold time, preset names

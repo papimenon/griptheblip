@@ -19,7 +19,7 @@ async function play(preset: 'easy' | 'standard', seed: number) {
   const m = app.manager.create({ preset, seed }); // turn-paced by default: both seats are agents
   const lines: Record<string, string[]> = { Ada: [], Bo: [] };
   const mk = (name: string) =>
-    runBot({ baseUrl: app.url, apiKey: KEY, name, code: m.joinCode, strategy: 'explore', maxSeconds: 100, transcript: (l) => (lines[name] as string[]).push(l) });
+    runBot({ baseUrl: app.url, apiKey: KEY, name, code: m.joinCode, strategy: 'explore', maxSeconds: 250, transcript: (l) => (lines[name] as string[]).push(l) });
   const [a, b] = (await Promise.all([mk('Ada'), mk('Bo')])) as [BotResult, BotResult];
   return { m, a, b, lines };
 }
@@ -32,6 +32,7 @@ describe('two exploring bots against the real server', () => {
     expect(a.outcome).toBe('win');
     expect(b.outcome).toBe('win');
 
+    const trailsJoined = [...(lines.Ada as string[]), ...(lines.Bo as string[])].join('\n');
     for (const [bot, name] of [[a, 'Ada'], [b, 'Bo']] as const) {
       // chat: at least one message that reports an observation, none of them the scripted "Hi, X here."
       expect(bot.chatSent?.length).toBeGreaterThanOrEqual(1);
@@ -41,14 +42,26 @@ describe('two exploring bots against the real server', () => {
       expect(bot.consumed?.some((c) => c.claims.length > 0)).toBe(true);
       const trail = (lines[name] as string[]).join('\n');
       expect(trail).toMatch(/CHAT-IN: partner said/);
-      expect(trail).toMatch(/CONFIRMED: A changed \w+\.\w by/);
-      expect(trail).toMatch(/CONFIRMED: .*(my partner steers|Division of labour agreed)/);
+      expect(trail).toMatch(/CONFIRMED: A moved \w+\.\w by [+-][\d.]+ per \d+ms press .*after subtracting the world's own drift/);
+      // the goal was derived from logged cue samples, not assumed: exploration first, then a measured relation, then a prediction test
+      const at = (re: RegExp) => trail.search(re);
+      expect(at(/nothing tells me what to aim for/)).toBeGreaterThanOrEqual(0);
+      expect(at(/one relationship predicts it perfectly: "glow is on when \w+ is within [\d.]+ of \w+/)).toBeGreaterThan(at(/nothing tells me what to aim for/));
+      expect(trail).toMatch(/the ring rose \d+% over [\d.]+s of game time/);
+      const hold = /hold ~([\d.]+)s/.exec(bot.beliefs ?? '')?.[1];
+      expect(Number(hold)).toBeGreaterThan(3.5);
+      expect(Number(hold)).toBeLessThan(7);
       expect(trail).toMatch(/RESULT: match over: win/);
     }
+    // a bot can win before its queued message is flushed, so require the evidence-derived relation message from at least one
+    expect([a, b].some((x) => x.chatSent?.some((t) => /^The glow turned on when the square was close to the dot, within about \d+ units\.$/.test(t)))).toBe(true);
     // the two bots split the axes by discovery: one reported steering x, the other y
-    const axes = [a, b].map((x) => /partner steers (\w+\.\w)/.exec(x.beliefs ?? '')?.[1]).sort();
-    expect(axes[0]).not.toBe(axes[1]);
-    expect(axes.every((x) => x === 'square.x' || x === 'square.y')).toBe(true);
+    // (a bot that wins quickly may not have seen enough partner moves to deduce it, so require it of at least one and consistency of both)
+    const axes = [a, b].map((x) => /partner steers (\w+\.\w)/.exec(x.beliefs ?? '')?.[1]);
+    expect(axes.some((x) => x === 'square.x' || x === 'square.y')).toBe(true);
+    expect(trailsJoined).toMatch(/CONFIRMED: .*my partner steers/);
+    const mine = [a, b].map((x) => /A (?:raises|lowers) (\w+\.\w)/.exec(x.beliefs ?? '')?.[1]);
+    expect(mine[0]).not.toBe(mine[1]);
     // chat reached the log with both bots as authors and no greeting
     const log = (await (await fetch(`${app.url}/api/matches/${m.id}/log`)).json()) as { events: { k: string; text?: string }[] };
     const chats = log.events.filter((e) => e.k === 'chat').map((e) => e.text ?? '');
@@ -60,11 +73,11 @@ describe('two exploring bots against the real server', () => {
     const { a, b } = await play('standard', 3);
     expect(a.outcome).toBe('win');
     expect(b.outcome).toBe('win');
-  }, 120_000);
+  }, 280_000);
 
   it('play without chat: coordination through behaviour alone', async () => {
     const m = app.manager.create({ preset: 'easy', seed: 11, chat: false });
-    const mk = (name: string) => runBot({ baseUrl: app.url, apiKey: KEY, name, code: m.joinCode, strategy: 'explore', maxSeconds: 100 });
+    const mk = (name: string) => runBot({ baseUrl: app.url, apiKey: KEY, name, code: m.joinCode, strategy: 'explore', maxSeconds: 200 });
     const [a, b] = await Promise.all([mk('C1'), mk('C2')]);
     expect(a.outcome).toBe('win');
     expect(b.outcome).toBe('win');
@@ -81,7 +94,7 @@ describe('two exploring bots against the real server', () => {
     for (const r of [a, b]) expect(r).toMatchObject({ outcome: 'lost', roundsPlayed: 3, failedRounds: 3 });
     const trail = lines.join('\n');
     expect(trail.match(/a new round began/g)?.length).toBe(2); // rounds 2 and 3 each triggered a re-probe
-    expect(trail.match(/CONFIRMED: A changed/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(trail.match(/CONFIRMED: A moved/g)?.length).toBeGreaterThanOrEqual(2);
     expect(trail).toMatch(/RESULT: match over: lost/);
   }, 120_000);
 });

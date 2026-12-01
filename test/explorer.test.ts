@@ -428,3 +428,14 @@ describe('chat', () => {
     expect(out.every((t) => t.length <= 280)).toBe(true);
   });
 });
+
+describe('learnRelation with samples hugging the boundary', () => {
+  it('adopts a relation whose on/off gap is tiny (on up to 8.9, off from 9.1): narrow gaps are good evidence, not noise', () => {
+    const cue = (sx: number, glow: number): CueSample => ({ flat: { 'square.x': sx, 'square.y': 50, 'dot.x': 50, 'dot.y': 50 }, glow, ring: 0 });
+    const xs = [41.1, 42, 45, 50, 55, 58, 58.9, 20, 10, 80, 90, 5, 95, 30, 59.1, 70];
+    const r = learnRelation(xs.map((x) => cue(x, Math.abs(x - 50) <= 8.9 ? 1 : 0)), 'square');
+    expect(r).toMatchObject({ polarity: 'near', other: 'dot' });
+    expect(r?.onBound).toBeCloseTo(8.9, 1);
+    expect(r?.offBound).toBeCloseTo(9.1, 1);
+  });
+});
