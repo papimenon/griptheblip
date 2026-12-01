@@ -31,6 +31,8 @@ export interface ManagerOptions {
   endedRetentionMs?: number;
   /** override join-code generation (tests) */
   codeGenerator?: (length: number) => string;
+  /** seat grace period for players who disconnect before the match starts (ms) */
+  lobbyGraceMs?: number;
 }
 
 /** In-memory match storage with join-code lifecycle (single match per code, 15 min expiry). */
@@ -63,6 +65,7 @@ export class MatchManager {
       clock: this.clock,
       logDir: this.opts.logDir ?? null,
       autoTick: this.opts.autoTick ?? true,
+      lobbyGraceMs: this.opts.lobbyGraceMs,
       id: randomBytes(12).toString('hex'),
     });
     this.matches.set(match.id, match);

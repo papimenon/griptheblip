@@ -421,3 +421,78 @@ describe('creation quota', () => {
     }
   });
 });
+
+describe('host as spectator only', () => {
+  it('the host watches via the spectator token before anyone plays and takes no seat', async () => {
+    const m = await createMatch(app.url, 'standard', { pace: 'realtime' });
+    const open = async () => {
+      const ws = new WebSocket(app.url.replace('http', 'ws') + '/ws');
+      const msgs: ServerMsg[] = [];
+      ws.on('message', (d) => msgs.push(JSON.parse(d.toString())));
+      await new Promise((r) => ws.once('open', r));
+      return { ws, msgs };
+    };
+    const until = async (fn: () => boolean) => {
+      for (let i = 0; i < 100 && !fn(); i++) await sleep(20);
+      expect(fn()).toBe(true);
+    };
+    const host = await open();
+    host.ws.send(JSON.stringify({ t: 'spectate', token: m.spectatorToken, name: 'Host' }));
+    await until(() => host.msgs.some((x) => x.t === 'joined'));
+    expect(host.msgs.find((x) => x.t === 'joined')).toMatchObject({ role: 'spectator', message: '' });
+    expect(host.msgs.find((x) => x.t === 'lobby')).toMatchObject({ players: 0 });
+    expect(host.msgs.some((x) => x.t === 'state' || x.t === 'sstate')).toBe(false); // nothing to show yet
+
+    const p1 = await open();
+    const p2 = await open();
+    p1.ws.send(JSON.stringify({ t: 'join', code: m.joinCode, name: 'One' }));
+    await until(() => host.msgs.some((x) => x.t === 'lobby' && x.players === 1));
+    p2.ws.send(JSON.stringify({ t: 'join', code: m.joinCode, name: 'Two' }));
+    await until(() => p1.msgs.some((x) => x.t === 'state') && p2.msgs.some((x) => x.t === 'state'));
+    await until(() => host.msgs.some((x) => x.t === 'sstate'));
+    // the host never got a seat: both seats belong to the two players, and the code is now spent
+    const match = app.manager.get(m.matchId)!;
+    expect(match.players.map((p) => p.name).sort()).toEqual(['One', 'Two']);
+    expect(match.participants.size).toBe(3);
+    const p3 = await open();
+    p3.ws.send(JSON.stringify({ t: 'join', code: m.joinCode, name: 'Three' }));
+    await until(() => p3.msgs.some((x) => x.t === 'error'));
+    expect(p3.msgs.find((x) => x.t === 'error')).toMatchObject({ error: 'consumed' });
+    // players never receive spectator-only data
+    expect(p1.msgs.some((x) => x.t === 'sstate' || x.t === 'marker')).toBe(false);
+    for (const c of [host, p1, p2, p3]) c.ws.close();
+  });
+});
+
+describe('closing the tab before the match starts', () => {
+  it('frees the seat after the grace period so the join code works again (WebSocket)', async () => {
+    const small = await startApp({ port: 0, apiKeys: [KEY_A], publicDir: join(tmpdir(), 'gtb-none'), lobbyGraceMs: 150 });
+    try {
+      const m = await (await fetch(small.url + '/api/matches', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).json() as any;
+      const open = async () => {
+        const ws = new WebSocket(small.url.replace('http', 'ws') + '/ws');
+        const msgs: ServerMsg[] = [];
+        ws.on('message', (d) => msgs.push(JSON.parse(d.toString())));
+        await new Promise((r) => ws.once('open', r));
+        return { ws, msgs };
+      };
+      const until = async (fn: () => boolean) => {
+        for (let i = 0; i < 100 && !fn(); i++) await sleep(20);
+        expect(fn()).toBe(true);
+      };
+      const a = await open();
+      a.ws.send(JSON.stringify({ t: 'join', code: m.joinCode, name: 'Ann' }));
+      await until(() => a.msgs.some((x) => x.t === 'joined'));
+      const b = await open();
+      a.ws.close(); // tab closed while waiting for a partner
+      await until(() => small.manager.get(m.matchId)!.players.length === 0);
+      b.ws.send(JSON.stringify({ t: 'join', code: m.joinCode, name: 'Bea' }));
+      await until(() => b.msgs.some((x) => x.t === 'joined'));
+      expect(b.msgs.some((x) => x.t === 'error')).toBe(false);
+      expect(small.manager.get(m.matchId)!.players.map((p) => p.name)).toEqual(['Bea']);
+      b.ws.close();
+    } finally {
+      await small.close();
+    }
+  });
+});

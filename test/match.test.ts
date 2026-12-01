@@ -357,3 +357,75 @@ describe('abandoned match replay', () => {
     expect(rep.events).toEqual(events);
   });
 });
+
+describe('lobby seats on disconnect', () => {
+  const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+  const mk = (graceMs: number) => {
+    const mgr = new MatchManager({ autoTick: false, lobbyGraceMs: graceMs });
+    return { mgr, match: mgr.create({ pace: 'realtime' }) };
+  };
+
+  it('frees the seat of a player who closes the tab before the match starts, so the code works again', async () => {
+    const { mgr, match } = mk(40);
+    const a = join(match, 'a');
+    const gen = match.attach(a, () => {});
+    match.disconnect(a, gen); // tab closed
+    expect(match.players).toHaveLength(1); // still held during the grace period (a reload may come back)
+    await sleep(120);
+    expect(match.players).toHaveLength(0);
+    expect(match.getParticipant(a.id)).toBeUndefined();
+    expect(mgr.resolveCode(match.joinCode).ok).toBe(true);
+    // two new players can now take both seats and the match starts normally
+    join(match, 'b');
+    join(match, 'c');
+    expect(match.status).toBe('running');
+    expect(match.log.lines.some((l) => l.k === 'unseat' && l.who === a.handle)).toBe(true);
+  });
+
+  it('a quick reload (rejoin within the grace period) keeps the seat', async () => {
+    const { match } = mk(80);
+    const a = join(match, 'a');
+    const gen = match.attach(a, () => {});
+    match.disconnect(a, gen);
+    await sleep(20);
+    match.attach(a, () => {}); // rejoin
+    await sleep(150);
+    expect(match.players).toHaveLength(1);
+    expect(a.connected).toBe(true);
+  });
+
+  it('a stale socket closing after a takeover does not start the grace timer', async () => {
+    const { match } = mk(30);
+    const a = join(match, 'a');
+    const gen1 = match.attach(a, () => {});
+    match.attach(a, () => {});
+    match.disconnect(a, gen1);
+    await sleep(100);
+    expect(match.players).toHaveLength(1);
+  });
+
+  it('once both seats are claimed the match runs on; a later disconnect does not free a seat', async () => {
+    const { match } = mk(30);
+    const a = join(match, 'a');
+    join(match, 'b');
+    const gen = match.attach(a, () => {});
+    match.disconnect(a, gen);
+    await sleep(100);
+    expect(match.players).toHaveLength(2);
+    expect(match.status).toBe('running');
+    match.dispose();
+  });
+
+  it('spectators can watch a lobby and see the player count; they never occupy a seat', () => {
+    const { match } = mk(1000);
+    const s = join(match, 'host', 'human', 'spectator');
+    const msgs = capture(match, s);
+    join(match, 'a');
+    join(match, 'b'); // both seats still available to players
+    expect(match.status).toBe('running');
+    const counts = msgs.filter((m): m is Extract<ServerMsg, { t: 'lobby' }> => m.t === 'lobby').map((m) => m.players);
+    expect(counts).toEqual([0, 1]);
+    expect(msgs.some((m) => m.t === 'sstate')).toBe(true);
+    match.dispose();
+  });
+});

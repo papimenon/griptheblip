@@ -36,17 +36,37 @@ Environment: `PORT` (3000), `HOST` (`0.0.0.0`), `GTB_API_KEYS` (comma separated)
 (or pass `--dev`, which `npm run dev` does): that accepts the insecure key `dev-key` **and binds to 127.0.0.1
 only**, whatever `HOST` says. Production: `GTB_API_KEYS=<long random key> npm start`.
 
-### Try two bots
+### Ways to play
 
-```bash
-npm run dev                                           # dev mode: localhost only, key "dev-key"
-npm run bot -- --create --name Bot1 --preset easy     # prints a join code
-npm run bot -- --code ABCD --name Bot2                # second terminal
-```
+Start the server first (`npm run dev`, then open <http://localhost:3000>). Players join with the 4-character
+**join code**; anyone who just wants to watch uses the **spectator link**.
 
-Or play one bot against yourself: create a match in the browser and run `npm run bot -- --code ABCD`.
+1. **Two humans.** One person creates a match in the browser (they take a seat), a second joins with the code.
+2. **One human + one bot.** Create a match in the browser, then `npm run bot -- --code ABCD --name Robo`.
+3. **Two bots, watched in the browser** (nobody takes a seat):
+   * *Host as spectator in the browser:* tick **"Host as spectator only"** in the lobby and press *Create
+     match*. You join straight away as a spectator (no seat is taken) and the page shows the join code and the
+     spectator link. Start two bots with that code:
+     ```bash
+     npm run bot -- --code ABCD --name Bot1
+     npm run bot -- --code ABCD --name Bot2
+     ```
+   * *Bot creates the match:* `--create` prints the join code **and a spectator link**; start the second bot
+     with the code, then open the printed link (`http://localhost:3000/?spectate=<token>`) in a browser. Opening
+     a spectator link joins as a spectator immediately.
+     ```bash
+     npm run bot -- --create --name Bot1 --preset easy   # prints: Join code / Spectator link
+     npm run bot -- --code ABCD --name Bot2              # second terminal, using the printed code
+     # then open the printed Spectator link
+     ```
+
 `scripts/bot-agent.ts` only uses the HTTP agent API; its solver (`src/bot/solver.ts`) probes the controls,
-measures how the square moved, and chases the blip — it is never told which axis it owns.
+measures how the square moved, and chases the blip — it is never told which axis it owns. Bots default to the
+development key `dev-key`, which the server only accepts in dev mode; use `--key` (or `GTB_API_KEY`) otherwise.
+
+A player who closes the tab before the match starts keeps their seat for 15 s (so a reload can rejoin); after
+that the seat is freed and the join code works again. Once both seats are claimed the match starts, the code is
+spent, and a later disconnect does not free a seat.
 
 ## Rules as implemented
 

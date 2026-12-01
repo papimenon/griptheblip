@@ -45,6 +45,8 @@ export interface Participant {
   close: (() => void) | null;
   /** connection generation: bumped on every attach so stale sockets can be recognised */
   connGen: number;
+  /** pending removal of a disconnected lobby seat (see `lobbyGraceMs`) */
+  graceTimer: ReturnType<typeof setTimeout> | null;
   pending: Set<Update>;
   waiters: Set<() => void>;
   pressTimes: number[];
@@ -60,6 +62,11 @@ export interface MatchOptions {
   logDir?: string | null;
   /** run the real-time tick loop on timers (tests drive tickOnce() manually when false) */
   autoTick?: boolean;
+  /**
+   * How long a player who disconnected before the match started keeps their seat (a page reload
+   * can come back with `rejoin`); after that the seat is freed so the join code works again.
+   */
+  lobbyGraceMs?: number;
 }
 
 export type JoinError = 'full' | 'match_started' | 'match_ended';
@@ -96,6 +103,7 @@ export class Match {
 
   private readonly clock: Clock;
   private readonly autoTick: boolean;
+  private readonly lobbyGraceMs: number;
   private timer: ReturnType<typeof setInterval> | null = null;
   private loopStart = 0;
   private ticksRun = 0;
@@ -109,6 +117,7 @@ export class Match {
     this.paceChoice = opts.paceChoice ?? 'auto';
     this.clock = opts.clock ?? systemClock;
     this.autoTick = opts.autoTick ?? true;
+    this.lobbyGraceMs = opts.lobbyGraceMs ?? 15_000;
     this.createdAt = this.clock.now();
     this.lastActivity = this.createdAt;
     this.chat = new Chat(this.cfg.chat);
@@ -150,6 +159,7 @@ export class Match {
       send: null,
       close: null,
       connGen: 0,
+      graceTimer: null,
       pending: new Set(),
       waiters: new Set(),
       pressTimes: [],
@@ -158,7 +168,7 @@ export class Match {
     this.touch();
     this.log.append({ k: 'join', at: this.sinceCreated(), who: p.handle, name: p.name, kind: p.kind, role: p.role });
     if (opts.role === 'player' && this.players.length === 2) this.start();
-    else this.broadcast({ t: 'lobby', players: this.players.length }, 'player');
+    else this.broadcast({ t: 'lobby', players: this.players.length });
     return { ok: true, participant: p };
   }
 
@@ -173,6 +183,7 @@ export class Match {
     p.send = send;
     p.close = close;
     p.connected = true;
+    this.clearGrace(p);
     if (old) old();
     // Takeover: whatever the previous connection was holding (a key still down) must not keep
     // moving the square or the floor. Its close event is ignored from now on, so release here.
@@ -197,6 +208,28 @@ export class Match {
     p.send = null;
     p.close = null;
     this.releaseHeld(p);
+    // Closed the tab before the match started: free the seat after a short grace period so the
+    // join code is usable again (a quick reload can still `rejoin` within the grace period).
+    if (this.status === 'lobby' && p.role === 'player') {
+      this.clearGrace(p);
+      p.graceTimer = setTimeout(() => {
+        p.graceTimer = null;
+        if (this.status === 'lobby' && !p.connected && this.participants.has(p.id)) this.dropLobbySeat(p);
+      }, this.lobbyGraceMs);
+      p.graceTimer.unref?.();
+    }
+  }
+
+  private clearGrace(p: Participant): void {
+    if (p.graceTimer) clearTimeout(p.graceTimer);
+    p.graceTimer = null;
+  }
+
+  private dropLobbySeat(p: Participant): void {
+    this.clearGrace(p);
+    this.participants.delete(p.id);
+    this.log.append({ k: 'unseat', at: this.sinceCreated(), who: p.handle });
+    this.broadcast({ t: 'lobby', players: this.players.length });
   }
 
   private releaseHeld(p: Participant): void {
@@ -211,8 +244,7 @@ export class Match {
       return;
     }
     if (this.status === 'lobby') {
-      this.participants.delete(p.id);
-      this.broadcast({ t: 'lobby', players: this.players.length }, 'player');
+      this.dropLobbySeat(p);
     } else if (this.status === 'running') {
       this.log.append({ k: 'leave', at: this.sinceCreated(), who: p.handle });
       this.abandon();
@@ -239,6 +271,7 @@ export class Match {
     b.seat = aFirst ? 'Y' : 'X';
     this.pace =
       this.paceChoice === 'auto' ? (this.players.some((p) => p.kind === 'agent') ? 'turn' : 'realtime') : this.paceChoice;
+    for (const q of this.participants.values()) this.clearGrace(q);
     this.status = 'running';
     this.startedAt = this.clock.now();
     this.log.append({
@@ -310,6 +343,7 @@ export class Match {
   /** Release timers (used on shutdown / sweep). */
   dispose(): void {
     this.stopLoop();
+    for (const q of this.participants.values()) this.clearGrace(q);
     for (const p of this.participants.values()) {
       for (const w of [...p.waiters]) w();
     }

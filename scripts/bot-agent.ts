@@ -5,6 +5,8 @@
  *   npm run bot -- --create --name Bot1           # prints the join code, then plays
  *   npm run bot -- --code ABCD --name Bot2        # in a second terminal
  *
+ * With --create the bot prints the join code and a ready-to-open spectator link (<url>/?spectate=<token>).
+ *
  * Options: --url http://localhost:3000  --key dev-key  --code ABCD | --create
  *          --preset easy|standard|hard  --name <display name>
  *
@@ -132,7 +134,12 @@ async function main(): Promise<void> {
   if (args.create) {
     const m = await createMatch(baseUrl, String(args.preset ?? 'easy'));
     code = m.joinCode;
-    console.log(`Created match ${m.matchId}. Join code: ${code}\nStart a second bot with: npm run bot -- --code ${code}`);
+    console.log(
+      `Created match ${m.matchId}.\n` +
+        `Join code: ${code}\n` +
+        `Spectator link: ${baseUrl}/?spectate=${m.spectatorToken}\n` +
+        `Start a second bot with: npm run bot -- --code ${code}`,
+    );
   }
   if (!code) throw new Error('pass --code <JOINCODE> or --create');
   const result = await runBot({ baseUrl, apiKey, name, code, log: (m) => console.log(m) });

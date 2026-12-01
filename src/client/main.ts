@@ -85,10 +85,20 @@ async function createMatch(): Promise<void> {
   if (!res.ok) return lobbyError('Could not create a match.');
   const m = (await res.json()) as { joinCode: string; spectatorToken: string };
   joinCode = m.joinCode;
-  const link = $('spec-link') as HTMLInputElement;
-  link.value = `${location.origin}/?spectate=${m.spectatorToken}`;
+  const specLink = `${location.origin}/?spectate=${m.spectatorToken}`;
+  const name = ($('host-name') as HTMLInputElement).value;
+  if (($('host-spectate') as HTMLInputElement).checked) {
+    // Host as spectator only: no seat is taken. Join straight away with the spectator token and keep
+    // the join code and spectator link visible so they can be shared.
+    ($('host-code') as HTMLElement).textContent = m.joinCode;
+    ($('host-spec-link') as HTMLInputElement).value = specLink;
+    $('host-info').classList.remove('hidden');
+    spectate(m.spectatorToken, name);
+    return;
+  }
+  ($('spec-link') as HTMLInputElement).value = specLink;
   $('spec-share').classList.remove('hidden');
-  join(m.joinCode, ($('host-name') as HTMLInputElement).value);
+  join(m.joinCode, name);
 }
 
 function join(code: string, name: string): void {
@@ -130,6 +140,7 @@ function handle(m: ServerMsg): void {
       show(role === 'player' ? 'waiting' : 'game');
       break;
     case 'lobby':
+      if (role === 'spectator' && !lastView) $('banner').textContent = `Waiting for players (${m.players}/2)…`;
       break;
     case 'state':
       onView(m.view);
@@ -182,7 +193,10 @@ function setupGameScreen(message: string): void {
   $('chat-form').classList.toggle('hidden', role === 'spectator');
   const legend = $('spec-legend');
   legend.classList.toggle('hidden', role !== 'spectator');
-  if (role === 'spectator') legend.textContent = 'You are watching. Players see none of the game events shown on the right.';
+  if (role === 'spectator') {
+    legend.textContent = 'You are watching. Players see none of the game events shown on the right.';
+    $('banner').textContent = 'Waiting for players (0/2)…';
+  }
 }
 
 function onView(v: PlayerView | SpectatorView): void {
@@ -318,7 +332,7 @@ function onEnded(r: MatchResult): void {
   pressed.clear();
   if (r.result === 'win') {
     sound.fanfare();
-    $('end-result').textContent = 'You gripped the blip!';
+    $('end-result').textContent = role === 'spectator' ? 'The players gripped the blip!' : 'You gripped the blip!';
     $('end-time').textContent = `Time to win: ${(r.timeToWinMs / 1000).toFixed(1)} s of play`;
   } else {
     $('end-result').textContent = 'The match ended early.';
@@ -353,4 +367,8 @@ const params = new URLSearchParams(location.search);
 const qcode = params.get('code');
 if (qcode) ($('code') as HTMLInputElement).value = qcode.toUpperCase();
 const qspec = params.get('spectate');
-if (qspec) ($('spectate-token') as HTMLInputElement).value = qspec;
+if (qspec) {
+  ($('spectate-token') as HTMLInputElement).value = qspec;
+  // a spectator link is ready to open: join straight away (unless this tab is rejoining)
+  if (!saved) spectate(qspec, 'Spectator');
+}

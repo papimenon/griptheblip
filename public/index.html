@@ -29,6 +29,9 @@
         </select>
       </div>
       <div class="row"><label for="host-name">Your name</label><input type="text" id="host-name" maxlength="40" placeholder="optional" /></div>
+      <div class="row">
+        <label><input type="checkbox" id="host-spectate" /> Host as spectator only (don't take a seat; two others play)</label>
+      </div>
       <div class="row"><button id="create">Create match</button></div>
     </div>
 
@@ -78,6 +81,13 @@
         <button class="pad" id="pad-B" data-input="B">B</button>
       </div>
       <div class="legend hidden" id="spec-legend"></div>
+      <div class="card hidden" id="host-info">
+        <h2>Invite the players</h2>
+        <div class="muted">Join code (two players):</div>
+        <div class="bigcode" id="host-code" style="font-size:36px;margin:6px 0">----</div>
+        <div class="muted">Spectator link (keep it away from the players):</div>
+        <input type="text" id="host-spec-link" readonly style="width:100%" />
+      </div>
     </div>
     <div>
       <div class="chat card" id="chat-card">
