@@ -1,0 +1,253 @@
+import { describe, expect, it } from 'vitest';
+import { MatchManager } from '../src/server/matchManager';
+import type { Match, Participant } from '../src/server/match';
+import type { ServerMsg } from '../src/shared/types';
+import { FakeClock } from './helpers';
+
+function setup(opts: Parameters<MatchManager['create']>[0] = {}) {
+  const clock = new FakeClock();
+  const mgr = new MatchManager({ clock, autoTick: false });
+  const match = mgr.create({ overrides: { blip: { speed: 0 }, round: { countdownMs: 0 } }, ...opts });
+  return { clock, mgr, match };
+}
+const join = (m: Match, name: string, kind: 'human' | 'agent' = 'human', role: 'player' | 'spectator' = 'player') => {
+  const r = m.addParticipant({ name, kind, role });
+  if (!r.ok) throw new Error(r.error);
+  return r.participant;
+};
+const capture = (m: Match, p: Participant) => {
+  const msgs: ServerMsg[] = [];
+  m.attach(p, (x) => msgs.push(x));
+  return msgs;
+};
+
+describe('match lifecycle', () => {
+  it('starts when two players have claimed seats; seats are distinct and hidden from views', () => {
+    const { match } = setup();
+    const a = join(match, 'Ann');
+    expect(match.status).toBe('lobby');
+    const b = join(match, 'Bo');
+    expect(match.status).toBe('running');
+    expect(new Set([a.seat, b.seat])).toEqual(new Set(['X', 'Y']));
+    for (const p of [a, b]) {
+      const v = JSON.stringify(match.view(p.id));
+      expect(v).not.toMatch(/seat|axis|"X"|"Y"|mapping/);
+    }
+  });
+
+  it('assignment is random per match seed (both outcomes occur)', () => {
+    const firstSeats = new Set<string | null>();
+    for (let seed = 1; seed < 40; seed++) {
+      const { match } = setup({ seed });
+      const a = join(match, 'a');
+      join(match, 'b');
+      firstSeats.add(a.seat);
+    }
+    expect(firstSeats).toEqual(new Set(['X', 'Y']));
+  });
+
+  it('rejects a third player and late joiners; spectators can always watch', () => {
+    const { match } = setup();
+    join(match, 'a');
+    join(match, 'b');
+    expect(match.addParticipant({ name: 'c', kind: 'human', role: 'player' })).toEqual({ ok: false, error: 'match_started' });
+    expect(match.addParticipant({ name: 's', kind: 'human', role: 'spectator' }).ok).toBe(true);
+  });
+
+  it('pace: both humans => real-time; any agent => turn-paced; explicit choice wins', () => {
+    const cases: [string, 'human' | 'agent', 'human' | 'agent', 'auto' | 'realtime' | 'turn', string][] = [
+      ['hh', 'human', 'human', 'auto', 'realtime'],
+      ['ha', 'human', 'agent', 'auto', 'turn'],
+      ['aa', 'agent', 'agent', 'auto', 'turn'],
+      ['hh-turn', 'human', 'human', 'turn', 'turn'],
+      ['ha-rt', 'human', 'agent', 'realtime', 'realtime'],
+    ];
+    for (const [, k1, k2, choice, expected] of cases) {
+      const { match } = setup({ pace: choice });
+      join(match, 'a', k1);
+      join(match, 'b', k2);
+      expect(match.pace).toBe(expected);
+      match.dispose();
+    }
+  });
+
+  it('real-time matches begin with a 3 second countdown during which inputs are ignored', () => {
+    const clock = new FakeClock();
+    const mgr = new MatchManager({ clock, autoTick: false });
+    const match = mgr.create({ overrides: { blip: { speed: 0 } } });
+    const a = join(match, 'a');
+    join(match, 'b');
+    expect((match.view(a.id) as { status: string }).status).toBe('countdown');
+    expect(match.input(a.id, 'A', 'down')?.accepted).toBe(false);
+    for (let i = 0; i < 90; i++) match.tickOnce();
+    expect((match.view(a.id) as { status: string }).status).toBe('playing');
+  });
+
+  it('a win ends the match and records result + replay link', () => {
+    const { match } = setup({ pace: 'realtime' });
+    const a = join(match, 'a');
+    const b = join(match, 'b');
+    const e = match.engine!;
+    e.square = { x: 50, y: 50 };
+    e.blip.x = 50;
+    e.blip.y = 50;
+    const msgs = capture(match, a);
+    for (let i = 0; i < 150; i++) match.tickOnce();
+    expect(match.status).toBe('ended');
+    expect(match.result).toMatchObject({ result: 'win', failedRounds: 0, timeToWinMs: 5000 });
+    expect(match.result?.replay).toContain(match.id);
+    expect(msgs.some((m) => m.t === 'ended')).toBe(true);
+    expect(match.log.lines.map((l) => l.k)).toContain('end');
+    expect(b.pending.has('match_ended')).toBe(true);
+  });
+
+  it('explicit leave frees a lobby slot, and abandons a running match', () => {
+    const { match } = setup();
+    const a = join(match, 'a');
+    match.leave(a);
+    join(match, 'a2');
+    const b = join(match, 'b');
+    expect(match.status).toBe('running');
+    match.leave(b);
+    expect(match.status).toBe('ended');
+    expect(match.result?.result).toBe('abandoned');
+  });
+});
+
+describe('chat in a match', () => {
+  it('players see You/Partner with seconds timestamps; spectators see names, seats and kinds', () => {
+    const { match, clock } = setup();
+    const a = join(match, 'Ann', 'human');
+    const b = join(match, 'Bot', 'agent');
+    const s = join(match, 'Sam', 'human', 'spectator');
+    const aMsgs = capture(match, a);
+    const bMsgs = capture(match, b);
+    const sMsgs = capture(match, s);
+    clock.advance(7500);
+    expect(match.say(a.id, 'hello')).toEqual({ ok: true });
+    const fromA = aMsgs.find((m) => m.t === 'chat');
+    const fromB = bMsgs.find((m) => m.t === 'chat');
+    expect(fromA).toMatchObject({ entry: { from: 'you', text: 'hello', t: 7 } });
+    expect(fromB).toMatchObject({ entry: { from: 'partner', text: 'hello', t: 7 } });
+    expect(sMsgs.find((m) => m.t === 'schat')).toMatchObject({ entry: { from: 'Ann', seat: a.seat, kind: 'human', text: 'hello' } });
+  });
+
+  it('is rate limited and length limited through the match API', () => {
+    const { match, clock } = setup();
+    const a = join(match, 'a');
+    join(match, 'b');
+    expect(match.say(a.id, 'x'.repeat(281))).toEqual({ ok: false, error: 'too_long' });
+    expect(match.say(a.id, 'one')).toEqual({ ok: true });
+    expect(match.say(a.id, 'two')).toEqual({ ok: false, error: 'rate_limited' });
+    clock.advance(1000);
+    expect(match.say(a.id, 'three')).toEqual({ ok: true });
+  });
+
+  it('when the host disables chat, nothing can be said', () => {
+    const { match } = setup({ chat: false });
+    const a = join(match, 'a');
+    join(match, 'b');
+    expect(match.say(a.id, 'hello')).toEqual({ ok: false, error: 'disabled' });
+    expect(match.chat.records).toHaveLength(0);
+  });
+
+  it('spectators cannot chat', () => {
+    const { match } = setup();
+    join(match, 'a');
+    join(match, 'b');
+    const s = join(match, 's', 'human', 'spectator');
+    expect(match.say(s.id, 'hi')).toEqual({ ok: false, error: 'not_a_player' });
+  });
+});
+
+describe('spectator event markers (never sent to players)', () => {
+  it('reports floor and grip events to spectators only', () => {
+    const { match } = setup({ pace: 'realtime' });
+    const a = join(match, 'Ann');
+    const b = join(match, 'Bea');
+    const s = join(match, 'Sam', 'human', 'spectator');
+    const aMsgs = capture(match, a);
+    const sMsgs = capture(match, s);
+    const e = match.engine!;
+    e.square = { x: 50, y: 50 };
+    e.blip.x = 50;
+    e.blip.y = 50;
+    match.input(a.id, 'A', 'down');
+    match.tickOnce();
+    match.input(a.id, 'A', 'up');
+    // knock the blip out: grip lost
+    e.blip.x = 80;
+    match.tickOnce();
+    const texts = sMsgs.filter((m): m is Extract<ServerMsg, { t: 'marker' }> => m.t === 'marker').map((m) => m.text);
+    expect(texts.some((t) => /took the floor/.test(t) && t.includes('Ann') && t.includes(`seat ${a.seat}`))).toBe(true);
+    expect(texts).toContain('Grip started');
+    expect(texts.some((t) => /^Grip lost at 0\.0 s$/.test(t) || /^Grip lost at \d/.test(t))).toBe(true);
+    expect(aMsgs.some((m) => m.t === 'marker')).toBe(false);
+    expect(b.seat).not.toBe(a.seat);
+  });
+});
+
+describe('press (agent verb)', () => {
+  it('is rate limited to 5 per second per participant', () => {
+    const { match, clock } = setup({ pace: 'turn' });
+    const a = join(match, 'a', 'agent');
+    join(match, 'b', 'agent');
+    const results = Array.from({ length: 7 }, () => match.press(a.id, 'A', 50));
+    expect(results.slice(0, 5).every((r) => r.reason !== 'rate_limited')).toBe(true);
+    expect(results[5]).toMatchObject({ accepted: false, reason: 'rate_limited' });
+    expect(results[6]?.reason).toBe('rate_limited');
+    clock.advance(1000);
+    expect(match.press(a.id, 'A', 50).reason).not.toBe('rate_limited');
+  });
+
+  it('validates input and duration', () => {
+    const { match } = setup({ pace: 'turn' });
+    const a = join(match, 'a', 'agent');
+    join(match, 'b', 'agent');
+    expect(match.press(a.id, 'C' as 'A', 100).reason).toBe('invalid_input');
+    expect(match.press(a.id, 'A', 49).reason).toBe('invalid_duration');
+    expect(match.press(a.id, 'A', 1001).reason).toBe('invalid_duration');
+    expect(match.press(a.id, 'A', 1000).accepted).toBe(true);
+  });
+
+  it('turn-paced: a human key-down becomes a fixed-length tap; key-up is ignored', () => {
+    const { match } = setup({ pace: 'turn' });
+    const a = join(match, 'a', 'human');
+    join(match, 'b', 'agent');
+    const eng = match.engine!;
+    const t0 = eng.tickCount;
+    expect(match.input(a.id, 'A', 'down')?.accepted).toBe(true);
+    expect(eng.tickCount - t0).toBe(12 + eng.cfg.turn.driftTicks);
+    expect(match.input(a.id, 'A', 'up')).toBeNull();
+  });
+});
+
+describe('wait_for_update', () => {
+  it('returns immediately with partner_moved when the partner acted, and times out otherwise', async () => {
+    const { match } = setup({ pace: 'turn' });
+    const a = join(match, 'a', 'agent');
+    const b = join(match, 'b', 'agent');
+    expect(await match.waitForUpdate(a.id, 20)).toEqual([]);
+    match.press(b.id, 'A', 100);
+    expect(await match.waitForUpdate(a.id, 20)).toEqual(['partner_moved']);
+    expect(await match.waitForUpdate(a.id, 20)).toEqual([]);
+  });
+
+  it('wakes a pending long-poll when the partner speaks', async () => {
+    const { match } = setup({ pace: 'turn' });
+    const a = join(match, 'a', 'agent');
+    const b = join(match, 'b', 'agent');
+    const waiting = match.waitForUpdate(a.id, 5000);
+    match.say(b.id, 'hey');
+    expect(await waiting).toEqual(['partner_spoke']);
+  });
+
+  it('reports match_ended', async () => {
+    const { match } = setup({ pace: 'turn' });
+    const a = join(match, 'a', 'agent');
+    join(match, 'b', 'agent');
+    const waiting = match.waitForUpdate(a.id, 5000);
+    match.abandon();
+    expect(await waiting).toEqual(['match_ended']);
+  });
+});

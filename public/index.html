@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Grip the Blip</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <section id="lobby" class="center">
+    <h1>Grip the Blip</h1>
+    <p class="muted">A two-seat game for you and a partner.</p>
+
+    <div class="card">
+      <h2>Host a match</h2>
+      <div class="row">
+        <label for="preset">Preset</label>
+        <select id="preset">
+          <option value="easy">Easy</option>
+          <option value="standard" selected>Standard</option>
+          <option value="hard">Hard</option>
+        </select>
+        <label><input type="checkbox" id="chat-default" checked /> Chat</label>
+        <label for="pace">Pace</label>
+        <select id="pace">
+          <option value="auto" selected>Auto</option>
+          <option value="realtime">Real-time</option>
+          <option value="turn">Turn-paced</option>
+        </select>
+      </div>
+      <div class="row"><label for="host-name">Your name</label><input type="text" id="host-name" maxlength="40" placeholder="optional" /></div>
+      <div class="row"><button id="create">Create match</button></div>
+    </div>
+
+    <div class="card">
+      <h2>Join with a code</h2>
+      <div class="row">
+        <input type="text" id="code" class="code" maxlength="4" placeholder="ABCD" autocomplete="off" />
+        <input type="text" id="join-name" maxlength="40" placeholder="Your name (optional)" />
+      </div>
+      <div class="row">
+        <button id="join">Join as player</button>
+        <button id="spectate" class="secondary">Spectate</button>
+      </div>
+    </div>
+    <div class="err" id="lobby-err"></div>
+  </section>
+
+  <section id="waiting" class="center hidden">
+    <h1>Waiting for a partner…</h1>
+    <p class="muted">Share this code. It works for 15 minutes.</p>
+    <div class="bigcode" id="wait-code">----</div>
+    <div class="row"><button class="secondary" id="wait-leave">Leave</button></div>
+  </section>
+
+  <section id="game" class="hidden">
+    <div>
+      <div class="hud"><span class="banner" id="banner"></span><span id="clock"></span></div>
+      <div class="arena-wrap" id="arena-wrap">
+        <canvas id="arena" width="800" height="800"></canvas>
+        <div class="overlay hidden" id="countdown"></div>
+      </div>
+      <div class="pads" id="pads">
+        <button class="pad" id="pad-A" data-input="A">A</button>
+        <button class="pad" id="pad-B" data-input="B">B</button>
+      </div>
+      <div class="legend hidden" id="spec-legend"></div>
+    </div>
+    <div>
+      <div class="chat card" id="chat-card">
+        <h2 id="chat-title">Chat</h2>
+        <div class="log" id="chat-log"></div>
+        <div class="pill hidden" id="new-pill">New messages ↓</div>
+        <form class="chat-form" id="chat-form">
+          <input type="text" id="chat-input" maxlength="280" placeholder="Say something…" autocomplete="off" />
+          <button type="submit">Send</button>
+        </form>
+        <div class="notice" id="chat-notice"></div>
+      </div>
+      <div class="card hidden" id="events-card">
+        <h2>Game events</h2>
+        <div class="log" id="events-log" style="height:200px"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="end" class="center hidden">
+    <div class="card">
+      <h2>Result</h2>
+      <div class="big" id="end-result"></div>
+      <div class="stat" id="end-time"></div>
+      <div class="stat" id="end-failed"></div>
+      <div class="row" style="justify-content:center">
+        <a id="end-replay" href="#">Watch replay</a> · <a id="end-log" href="#">Match log (JSON)</a>
+      </div>
+      <div class="row" style="justify-content:center"><button id="end-back">Back to lobby</button></div>
+    </div>
+  </section>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

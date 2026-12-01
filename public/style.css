@@ -1,0 +1,57 @@
+:root {
+  --bg: #0f1218;
+  --panel: #181d27;
+  --line: #2b3342;
+  --text: #e8ecf3;
+  --muted: #8b96a8;
+  --accent: #6cb6ff;
+  --glow: #7dffb2;
+  --blip: #ffcf5c;
+  --bad: #ff7b7b;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 15px/1.4 system-ui, -apple-system, Segoe UI, sans-serif; }
+h1 { font-size: 28px; margin: 0 0 4px; letter-spacing: 0.02em; }
+h2 { font-size: 16px; margin: 0 0 10px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; }
+.hidden { display: none !important; }
+.center { max-width: 760px; margin: 0 auto; padding: 32px 20px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px; margin-bottom: 16px; }
+.row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+label { color: var(--muted); }
+input[type=text], select { background: #0c1017; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; font: inherit; }
+input[type=text].code { text-transform: uppercase; letter-spacing: 0.3em; width: 8em; text-align: center; font-size: 20px; }
+button { background: var(--accent); color: #05223d; border: 0; border-radius: 8px; padding: 9px 16px; font: inherit; font-weight: 600; cursor: pointer; }
+button.secondary { background: transparent; color: var(--text); border: 1px solid var(--line); }
+button:disabled { opacity: 0.5; cursor: default; }
+.muted { color: var(--muted); }
+.err { color: var(--bad); min-height: 1.4em; }
+.bigcode { font-size: 52px; letter-spacing: 0.3em; font-weight: 700; text-align: center; margin: 12px 0; font-family: ui-monospace, Menlo, monospace; }
+
+#game { display: grid; grid-template-columns: minmax(300px, 600px) minmax(260px, 380px); gap: 18px; padding: 18px; max-width: 1060px; margin: 0 auto; align-items: start; }
+@media (max-width: 800px) { #game { grid-template-columns: 1fr; } }
+.arena-wrap { position: relative; border: 3px solid var(--line); border-radius: 10px; background: #0a0d13; transition: box-shadow 0.12s, border-color 0.12s; aspect-ratio: 1; width: 100%; }
+.arena-wrap.glow { border-color: var(--glow); box-shadow: 0 0 22px 4px rgba(125, 255, 178, 0.55); }
+canvas { width: 100%; height: 100%; display: block; border-radius: 7px; }
+.overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 96px; font-weight: 800; background: rgba(8, 10, 15, 0.55); border-radius: 7px; }
+.hud { display: flex; justify-content: space-between; margin: 0 2px 8px; color: var(--muted); }
+.banner { font-weight: 700; color: var(--text); }
+.pads { display: flex; gap: 14px; margin-top: 14px; }
+.pad { flex: 1; font-size: 34px; padding: 22px 0; border-radius: 14px; background: #20293a; color: var(--text); border: 2px solid var(--accent); user-select: none; touch-action: none; transition: opacity 0.1s; }
+.pad.active { background: var(--accent); color: #05223d; }
+.pad.dim { opacity: 0.3; border-color: var(--line); }
+.chat { display: flex; flex-direction: column; height: 460px; position: relative; }
+.log { flex: 1; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; padding: 8px; background: #0c1017; }
+.msg { margin: 0 0 6px; word-break: break-word; }
+.msg .who { font-weight: 700; margin-right: 6px; }
+.msg .who.you { color: var(--accent); }
+.msg .who.partner { color: var(--blip); }
+.msg .ts { color: var(--muted); font-size: 12px; margin-left: 6px; }
+.marker { color: var(--muted); font-style: italic; font-size: 13px; margin: 0 0 4px; }
+.pill { position: absolute; left: 50%; transform: translateX(-50%); bottom: 58px; background: var(--accent); color: #05223d; border-radius: 999px; padding: 4px 12px; font-size: 13px; font-weight: 700; cursor: pointer; }
+.chat-form { display: flex; gap: 8px; margin-top: 8px; }
+.chat-form input { flex: 1; }
+.notice { color: var(--bad); font-size: 13px; min-height: 1.2em; }
+#end { text-align: center; }
+#end .big { font-size: 48px; font-weight: 800; margin: 8px 0 18px; }
+.stat { font-size: 18px; margin: 6px 0; }
+.legend { font-size: 13px; color: var(--muted); }

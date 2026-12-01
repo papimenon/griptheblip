@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Grip the Blip — replay</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="center">
+    <h1>Replay</h1>
+    <p class="muted" id="status">Loading…</p>
+    <div class="arena-wrap" id="arena-wrap" style="max-width:600px"><canvas id="arena" width="800" height="800"></canvas></div>
+    <div class="row">
+      <button id="play">Pause</button>
+      <label for="speed">Speed</label>
+      <select id="speed"><option value="1">1×</option><option value="4" selected>4×</option><option value="16">16×</option></select>
+      <button id="restart" class="secondary">Restart</button>
+      <a href="/">Lobby</a>
+    </div>
+    <div class="card"><h2>Details (revealed after the match)</h2><div id="details" class="muted"></div></div>
+    <div class="card"><h2>Events</h2><div class="log" id="events" style="height:240px"></div></div>
+  </div>
+  <script type="module" src="/replay.js"></script>
+</body>
+</html>
