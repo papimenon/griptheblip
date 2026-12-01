@@ -43,7 +43,43 @@ export interface BotOptions {
   transcript?: (line: string) => void;
 }
 
+/**
+ * Client-side pacing for presses: a sliding window that lets at most `maxPerWindow` press requests out per `windowMs`
+ * (default 4 per second, under the server's 5/s policy), so the bot stays inside the budget instead of finding it out by
+ * being rejected. Presses under the budget go out immediately (no fixed spacing: a fixed gap shorter than the floor's
+ * hold time lets one bot keep the floor and starve the other). Clock and sleep are injectable for tests.
+ */
+export class PressPacer {
+  private readonly sent: number[] = [];
+  constructor(
+    private readonly maxPerWindow = 4,
+    private readonly windowMs = 1000,
+    private readonly now: () => number = Date.now,
+    private readonly wait: (ms: number) => Promise<void> = sleep,
+  ) {}
+  /**
+   * Waits (without reserving) until a press would be allowed. Callers do this BEFORE observing and deciding, so the
+   * decision is made on a fresh snapshot instead of one that went stale while the press waited for its slot.
+   */
+  async ready(): Promise<void> {
+    const t = this.now();
+    const prior = this.sent[this.sent.length - this.maxPerWindow];
+    if (prior !== undefined && prior + this.windowMs > t) await this.wait(prior + this.windowMs - t);
+  }
+  /** resolves when a press may be sent; reserves the slot synchronously so concurrent callers queue behind each other */
+  async slot(): Promise<void> {
+    const t = this.now();
+    const prior = this.sent[this.sent.length - this.maxPerWindow];
+    const at = prior === undefined ? t : Math.max(t, prior + this.windowMs);
+    this.sent.push(at);
+    if (this.sent.length > this.maxPerWindow * 4) this.sent.splice(0, this.sent.length - this.maxPerWindow * 4);
+    if (at > t) await this.wait(at - t);
+  }
+}
+
 export interface BotResult {
+  /** presses the server rejected as rate_limited (0 in a normal run) */
+  rateLimited?: number;
   matchId: string;
   agentId: string;
   outcome: string;
@@ -83,7 +119,10 @@ export async function runBot(o: BotOptions): Promise<BotResult> {
   const strategy = o.strategy ?? 'explore';
   const deadline = Date.now() + (o.maxSeconds ?? 300) * 1000;
   /** every request is aborted at the overall deadline (cleanup calls get their own short cap), so nothing can hang past it */
+  const pacer = new PressPacer(process.env.GTB_PRESS_PER_S !== undefined ? Number(process.env.GTB_PRESS_PER_S) : 4); // env override is for ablation experiments only
+  const stats = { rateLimited: 0 };
   const call = async (tool: string, body: Json, agentId?: string): Promise<Json> => {
+    if (tool === 'press') await pacer.slot(); // every press, including deliberately provoked rejected ones
     const res = await fetch(`${o.baseUrl}/api/agent/${tool}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${o.apiKey}` },
@@ -91,6 +130,7 @@ export async function runBot(o: BotOptions): Promise<BotResult> {
       signal: AbortSignal.timeout(tool === 'leave_match' ? CLEANUP_MS : Math.max(1, deadline - Date.now())),
     });
     const data = (await res.json()) as Json;
+    if (tool === 'press' && data.reason === 'rate_limited') stats.rateLimited += 1;
     if (!res.ok && data.error && data.error !== 'rate_limited') throw new Error(`${tool}: ${data.error} ${data.message ?? ''}`);
     return data;
   };
@@ -102,14 +142,15 @@ export async function runBot(o: BotOptions): Promise<BotResult> {
     const joined = await call('join_match', { join_code: o.code }, agentId);
     matchId = joined.match_id as string;
     log(`${o.name}: joined ${matchId} (${joined.message}) chat=${joined.chat}`);
-    const ctx: PlayCtx = { o, log, call, agentId, matchId, joined, deadline };
-    return await (strategy === 'scripted' ? playScripted(ctx) : playExplore(ctx));
+    const ctx: PlayCtx = { o, log, call, agentId, matchId, joined, deadline, pacer };
+    const result = await (strategy === 'scripted' ? playScripted(ctx) : playExplore(ctx));
+    return { ...result, rateLimited: stats.rateLimited };
   } catch (e) {
     // the deadline aborted an in-flight request: report a timeout instead of hanging or crashing
     if (!isAbort(e)) throw e;
     log(`${o.name}: deadline reached while a request was in flight`);
     if (matchId) await call('leave_match', { match_id: matchId }, agentId).catch(() => {});
-    return { matchId, agentId, outcome: 'timeout', presses: 0, strategy };
+    return { matchId, agentId, outcome: 'timeout', presses: 0, strategy, rateLimited: stats.rateLimited };
   }
 }
 
@@ -122,6 +163,7 @@ interface PlayCtx {
   matchId: string;
   joined: Json;
   deadline: number;
+  pacer: PressPacer;
 }
 
 /** The scripted baseline: the objective is hard-coded in the Solver. */
@@ -175,7 +217,7 @@ async function playScripted({ o, log, call, agentId, matchId, joined, deadline }
  * The exploring bot's loop. It only forwards what the seven tools return into the Explorer and executes the
  * Explorer's decisions; all beliefs live in src/bot/explorer.ts.
  */
-async function playExplore({ o, log, call, agentId, matchId, joined, deadline }: PlayCtx): Promise<BotResult> {
+async function playExplore({ o, log, call, agentId, matchId, joined, deadline, pacer }: PlayCtx): Promise<BotResult> {
   const ex = new Explorer({ name: o.name, chat: joined.chat === 'on' });
   ex.onTrail = (line) => o.transcript?.(line);
   let presses = 0;
@@ -209,6 +251,7 @@ async function playExplore({ o, log, call, agentId, matchId, joined, deadline }:
     if (r.error === 'rate_limited') ex.requeue(text);
   };
   while (Date.now() < deadline) {
+    await pacer.ready(); // stay inside the press budget BEFORE looking, so the decision below is not made on a stale floor
     // after a rejected press the explorer wants to retry at once, on the snapshot the rejection returned
     if (!ex.skipObserve) {
       const obs = (await call('observe', { match_id: matchId }, agentId)) as Json;

@@ -5,7 +5,46 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { runBot } from '../scripts/bot-agent';
+import { PressPacer, runBot } from '../scripts/bot-agent';
+
+describe('press pacing (fake clock)', () => {
+  it('the reviewer’s burst (6 attempts at once) is held to 4 per second, an idle bot is not delayed, and presses under budget go out immediately', async () => {
+    let clock = 0;
+    const pacer = new PressPacer(4, 1000, () => clock, async (ms) => void (clock += ms));
+    const sentAt: number[] = [];
+    for (let i = 0; i < 12; i++) {
+      await pacer.slot();
+      sentAt.push(clock);
+    }
+    expect(sentAt.slice(0, 4)).toEqual([0, 0, 0, 0]); // under budget: no artificial spacing
+    expect(sentAt[4]).toBe(1000);
+    for (const t of sentAt) expect(sentAt.filter((u) => u >= t && u < t + 1000).length).toBeLessThanOrEqual(4); // server limit is 5 per second
+    clock += 5000; // idle: the next press goes straight away
+    const t = clock;
+    await pacer.slot();
+    expect(clock).toBe(t);
+  });
+
+  it('ready() waits for budget without reserving it, so a decision made after it is on a fresh snapshot', async () => {
+    let clock = 0;
+    const pacer = new PressPacer(2, 1000, () => clock, async (ms) => void (clock += ms));
+    await pacer.slot();
+    await pacer.slot();
+    await pacer.ready(); // budget exhausted: waits for the window
+    expect(clock).toBe(1000);
+    await pacer.ready(); // not reserved by ready(): no further waiting
+    expect(clock).toBe(1000);
+    await pacer.slot(); // and the press itself now goes out at once
+    expect(clock).toBe(1000);
+  });
+
+  it('concurrent callers reserve distinct slots', async () => {
+    const waits: number[] = [];
+    const pacer = new PressPacer(2, 1000, () => 0, async (ms) => void waits.push(ms));
+    await Promise.all([pacer.slot(), pacer.slot(), pacer.slot(), pacer.slot()]);
+    expect(waits).toEqual([1000, 1000]); // two go straight away; the others wait for the window to roll
+  });
+});
 
 describe('bot runner hardening', () => {
   it('the overall deadline aborts requests that never answer (no hang), for both strategies', async () => {
