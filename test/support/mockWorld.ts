@@ -15,13 +15,23 @@ export interface MockOptions {
   partner?: boolean;
   /** reject these presses (0-based count of presses) with floor_held; floor=partner is shown just before unless hideFloor */
   rejectPresses?: number[];
+  /** reject every n-th press (presses 1, 1+n, 1+2n, ...) */
+  rejectEvery?: number;
   hideFloor?: boolean;
+  /** game seconds of unbroken glow-condition the hidden ring needs (default 5) */
+  ringFillS?: number;
   /** nothing responds to my buttons */
   inert?: boolean;
   /** the wandering entity's drift per action, in units */
   drift?: { x: number; y: number };
   startMover?: { x: number; y: number };
   startTarget?: { x: number; y: number };
+  /** cues hidden from the snapshot (glow always false, ring always 0) while the hidden game state still progresses */
+  cues?: 'normal' | 'off';
+  /** what the glow is tied to (default: the dot, near) and, for 'near', which thing the partner steers toward */
+  rule?: { entity: 'dot' | 'flag'; polarity: 'near' | 'far' };
+  /** add a static third positioned thing */
+  flag?: { x: number; y: number };
   /** chat entries the partner "has said" */
   chat?: { from: 'you' | 'partner'; text: string; t: number }[];
 }
@@ -61,14 +71,22 @@ export class MockWorld {
     const dot = m === 'square' ? this.target : this.mover;
     return { sq, dot };
   }
+  private ruleEntity() {
+    const { dot } = this.entities();
+    return (this.o.rule?.entity ?? 'dot') === 'flag' && this.o.flag ? this.o.flag : dot;
+  }
+  /** glow = the hidden rule holds; full = the stricter condition under which the hidden ring fills */
   private inside(): { centre: boolean; full: boolean } {
-    const { sq, dot } = this.entities();
-    const dmax = Math.max(Math.abs(sq.x - dot.x), Math.abs(sq.y - dot.y));
+    const { sq } = this.entities();
+    const r = this.ruleEntity();
+    const dmax = Math.max(Math.abs(sq.x - r.x), Math.abs(sq.y - r.y));
+    if ((this.o.rule?.polarity ?? 'near') === 'far') return { centre: dmax >= 25, full: dmax >= 25 };
     return { centre: dmax <= SIZE / 2, full: dmax <= SIZE / 2 - R };
   }
   snapshot(): Snap {
     const { sq, dot } = this.entities();
     const ins = this.inside();
+    const off = this.o.cues === 'off';
     return {
       status: this.won ? 'won' : this.countdown > 0 ? 'countdown' : 'playing',
       round: this.round,
@@ -76,8 +94,9 @@ export class MockWorld {
       arena: { width: 100, height: 100 },
       square: { x: +sq.x.toFixed(2), y: +sq.y.toFixed(2), size: SIZE },
       dot: { x: +dot.x.toFixed(2), y: +dot.y.toFixed(2), r: R },
-      border_glow: this.countdown === 0 && ins.centre,
-      ring: +this.ring.toFixed(3),
+      ...(this.o.flag ? { flag: { ...this.o.flag } } : {}),
+      border_glow: off ? false : this.countdown === 0 && ins.centre,
+      ring: off ? 0 : +this.ring.toFixed(3),
       floor: this.floorNext,
       inputs: ['A', 'B'],
       time_left_s: +this.timeLeft.toFixed(1),
@@ -91,7 +110,7 @@ export class MockWorld {
     this.target.x = clamp(this.target.x + d.x * sec * 3, 10, 90);
     this.target.y = clamp(this.target.y + d.y * sec * 3, 10, 90);
     this.timeLeft = Math.max(0, this.timeLeft - sec);
-    if (this.inside().full) this.ring = Math.min(1, this.ring + sec / 5);
+    if (this.inside().full) this.ring = Math.min(1, this.ring + sec / (this.o.ringFillS ?? 5));
     else this.ring = 0;
     if (this.ring >= 1) this.won = true;
   }
@@ -109,7 +128,9 @@ export class MockWorld {
   private partnerActs() {
     if (!this.o.partner) return;
     this.advance(0.35);
-    const err = this.target[this.other] - this.mover[this.other];
+    if ((this.o.rule?.polarity ?? 'near') === 'far') return;
+    const goal = (this.o.rule?.entity ?? 'dot') === 'flag' && this.o.flag ? this.o.flag : this.target;
+    const err = goal[this.other] - this.mover[this.other];
     if (Math.abs(err) > 1.5) this.mover[this.other] = clamp(this.mover[this.other] + clamp(err, -8, 8), 10, 90);
     this.floorNext = 'partner';
   }
@@ -119,7 +140,8 @@ export class MockWorld {
       this.presses.push({ input, ms, accepted: false });
       return { accepted: false, reason: 'not_playing', snapshot: this.snapshot() };
     }
-    const accepted = !this.o.rejectPresses?.includes(this.pressNo);
+    // a press while the partner holds the floor is rejected (the floor frees once the rejected press has let time pass)
+    const accepted = !this.o.rejectPresses?.includes(this.pressNo) && !(this.o.rejectEvery && this.pressNo % this.o.rejectEvery === 1) && !(this.o.partner && this.floorNext === 'partner');
     this.pressNo++;
     this.presses.push({ input, ms, accepted });
     if (!accepted) {

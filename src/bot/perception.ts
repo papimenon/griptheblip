@@ -179,8 +179,8 @@ export function inferControls(samples: Sample[], o: InferOptions): Inference {
   notes.push(...unclear);
   const found = o.inputs.filter((i) => picks[i]);
   if (!found.length) {
-    const sure = unclear.length === 0 && fewest >= 3;
-    const long = Math.min(...o.inputs.flatMap((i) => (per[i] as Sample[]).map((s) => s.ms))) >= 500;
+    const sure = unclear.length === 0;
+    const long = o.inputs.every((i) => (per[i] as Sample[]).filter((s) => s.ms >= 500).length >= 3);
     if (sure && long) {
       notes.push(`neither input changed anything by more than ${minEffect} after subtracting the world's own drift`);
       return { status: 'inert', controls: {}, notes };
