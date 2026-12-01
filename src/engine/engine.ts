@@ -103,7 +103,7 @@ export class Engine {
     this.cooldownUntilMs = 0;
     this.holdTicks = 0;
     this.roundTicks = 0;
-    const cd = this.pace === 'realtime' ? cfg.round.countdownMs : 0;
+    const cd = cfg.round.countdownMs; // game time in both paces
     this.countdownTicks = Math.round(cd / this.dtMs);
     this.phase = this.countdownTicks > 0 ? 'countdown' : 'playing';
     this.emit({
@@ -217,6 +217,14 @@ export class Engine {
       accepted: res.accepted,
       ...(res.reason ? { reason: res.reason } : {}),
     });
+    if (!res.accepted && res.reason === 'not_playing' && this.phase === 'countdown') {
+      // Inputs are ignored during the countdown, but the submitted action's time (plus the
+      // usual drift step) still passes, so the 3 s countdown is consumed as game time.
+      const n = Math.max(1, Math.round(dur / this.dtMs));
+      for (let i = 0; i < n && this.phase === 'countdown'; i++) this.tick();
+      for (let i = 0; i < this.cfg.turn.driftTicks && this.phase === 'countdown'; i++) this.tick();
+      return res;
+    }
     if (res.accepted) {
       this.acquire(seat);
       const n = Math.max(1, Math.round(dur / this.dtMs));

@@ -299,7 +299,7 @@ describe('determinism & replay', () => {
 describe('turn-paced simulation', () => {
   it('advances the world only while an action is simulated, plus a fixed drift step', () => {
     const { eng } = mk({ blip: { speed: 12 } }, 4, 'turn');
-    expect(eng.phase).toBe('playing'); // countdown skipped
+    expect(eng.phase).toBe('playing'); // (this config has no countdown; see the countdown tests below)
     const t0 = eng.tickCount;
     const sq0 = { ...eng.square };
     const b0 = { x: eng.blip.x, y: eng.blip.y };
@@ -350,15 +350,57 @@ describe('turn-paced simulation', () => {
     expect(eng.simulateAction('Y', 'B', 100).accepted).toBe(true);
   });
 
-  it('the 2:00 limit is game time and a fail resets the round without a countdown', () => {
-    const { eng } = mk({}, 4, 'turn');
+  it('the 2:00 limit is game time; a fail resets the round and starts a new 3 s countdown', () => {
+    const { eng } = mk({ round: { countdownMs: 3000 } }, 4, 'turn');
+    expect(eng.phase).toBe('countdown'); // the start of a turn-paced match has a countdown too
+    const burn = () => {
+      let n = 0;
+      while (eng.phase === 'countdown' && n++ < 100) eng.simulateAction('X', 'A', 1000);
+    };
+    burn();
+    expect(eng.phase).toBe('playing');
     eng.blip.x = 95;
     eng.blip.y = 95;
     eng.square = { x: 9, y: 9 };
     for (let i = 0; i < 2000 && eng.failedRounds === 0; i++) eng.simulateAction('X', 'A', 1000);
     expect(eng.failedRounds).toBe(1);
-    expect(eng.phase).toBe('playing');
     expect(eng.round).toBe(2);
+    expect(eng.phase).toBe('countdown');
+    expect(eng.viewFor('X').time_left_s).toBe(120);
+    expect(eng.viewFor('X').countdown_s).toBeGreaterThan(0);
+    burn();
+    expect(eng.phase).toBe('playing');
+  });
+
+  it('countdown is game time: inputs are rejected, the action time passes, the blip does not move', () => {
+    const { eng } = mk({ round: { countdownMs: 3000 }, blip: { speed: 12 } }, 4, 'turn');
+    expect(eng.viewFor('X').countdown_s).toBe(3);
+    const blip0 = { x: eng.blip.x, y: eng.blip.y };
+    const sq0 = { ...eng.square };
+    const t0 = eng.tickCount;
+    // 1000 ms action (30 ticks) + 8 drift ticks = 38 ticks of the 90-tick countdown
+    expect(eng.simulateAction('X', 'A', 1000)).toEqual({ accepted: false, reason: 'not_playing' });
+    expect(eng.tickCount - t0).toBe(38);
+    expect(eng.phase).toBe('countdown');
+    expect(eng.viewFor('X').countdown_s).toBeCloseTo(3 - 38 / 30, 1);
+    expect(eng.simulateAction('X', 'A', 1000).accepted).toBe(false);
+    expect(eng.phase).toBe('countdown');
+    eng.simulateAction('X', 'A', 1000); // 114 ticks >= 90 => countdown ends mid-way
+    expect(eng.phase).toBe('playing');
+    expect(eng.tickCount - t0).toBe(90); // stops exactly when the countdown ends
+    expect({ x: eng.blip.x, y: eng.blip.y }).toEqual(blip0);
+    expect(eng.square).toEqual(sq0);
+    expect(eng.roundTicks).toBe(0); // the 2:00 clock has not started
+    expect(eng.viewFor('X').time_left_s).toBe(120);
+  });
+
+  it('turn-paced countdown replays deterministically', () => {
+    const a = mk({ round: { countdownMs: 3000, limitMs: 3000 }, blip: { speed: 12 } }, 21, 'turn');
+    for (let i = 0; i < 60; i++) a.eng.simulateAction(i % 2 ? 'X' : 'Y', i % 3 ? 'A' : 'B', 300);
+    expect(a.eng.failedRounds).toBeGreaterThan(0);
+    const rep = new Replayer({ seed: 21, pace: 'turn', config: a.cfg }, a.events);
+    rep.runToEnd();
+    expect(rep.events).toEqual(a.events);
   });
 });
 
@@ -394,5 +436,39 @@ describe('presets', () => {
     expect(s.blip.speed).toBe(12);
     expect(s.square.size).toBe(18);
     expect(s.square.speed).toBe(30);
+  });
+});
+
+describe('replay bounds', () => {
+  it('never advances past the recorded end tick (abandoned real-time match)', () => {
+    const a = mk({ round: { countdownMs: 3000 }, blip: { speed: 12 } }, 31);
+    ticks(a.eng, 100);
+    a.eng.down('X', 'A');
+    ticks(a.eng, 20);
+    a.eng.up('X', 'A');
+    ticks(a.eng, 5);
+    a.eng.down('Y', 'B'); // last input lands exactly on the final tick
+    const endTick = a.eng.tickCount;
+    const rep = new Replayer({ seed: 31, pace: 'realtime', config: a.cfg }, a.events, endTick);
+    rep.runToEnd();
+    expect(rep.engine.tickCount).toBe(endTick);
+    expect(rep.finished).toBe(true);
+    expect(rep.events).toEqual(a.events);
+    // extra steps are no-ops
+    rep.step();
+    rep.step();
+    expect(rep.engine.tickCount).toBe(endTick);
+  });
+
+  it('defaults the end tick to the last logged tick instead of running forever', () => {
+    const a = mk({ blip: { speed: 12 } }, 32);
+    ticks(a.eng, 50);
+    a.eng.down('X', 'A');
+    ticks(a.eng, 10);
+    const rep = new Replayer({ seed: 32, pace: 'realtime', config: a.cfg }, a.events);
+    rep.runToEnd(100_000);
+    expect(rep.finished).toBe(true);
+    expect(rep.engine.tickCount).toBeLessThanOrEqual(a.eng.tickCount);
+    expect(rep.engine.tickCount).toBeGreaterThanOrEqual(50);
   });
 });

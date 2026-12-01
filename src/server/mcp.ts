@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { z } from 'zod';
 import { ApiError, type AgentService } from './agents';
+import { toolShapes } from './schemas';
 
 /** The seven tool names, in spec order. Exactly seven; no others are exposed. */
 export const TOOL_NAMES = [
@@ -23,72 +23,65 @@ const ok = (data: object): ToolResult => ({
   structuredContent: data as Record<string, unknown>,
 });
 const fail = (e: unknown): ToolResult => {
-  const err = e instanceof ApiError ? { error: e.code, message: e.message } : { error: 'internal_error', message: String(e) };
+  const err = e instanceof ApiError ? { error: e.code, message: e.message } : { error: 'internal_error', message: 'internal error' };
   return { content: [{ type: 'text', text: JSON.stringify(err) }], isError: true };
 };
 
 /** Build one MCP server (one per session). The session remembers which agent registered. */
-export function buildMcpServer(agents: AgentService): McpServer {
+export function buildMcpServer(agents: AgentService, principal: string): McpServer {
   const server = new McpServer({ name: 'griptheblip', version: '0.1.0' });
   let agentId: string | undefined;
   const run = async (fn: () => object | Promise<object>): Promise<ToolResult> => {
     try {
       return ok(await fn());
     } catch (e) {
+      if (!(e instanceof ApiError)) console.error(e);
       return fail(e);
     }
   };
 
-  // Descriptions are intentionally terse: interface only, no rules.
+  // Descriptions are intentionally terse: interface only, no rules. Argument schemas are shared
+  // with the HTTP mirror (src/server/schemas.ts).
   server.registerTool(
     'register_agent',
-    { description: 'Register a display name and receive an agent id.', inputSchema: { display_name: z.string() } },
+    { description: 'Register a display name and receive an agent id.', inputSchema: toolShapes.register_agent },
     ({ display_name }) =>
       run(() => {
-        const r = agents.register(display_name);
+        const r = agents.register(display_name, principal);
         agentId = r.agent_id;
         return r;
       }),
   );
   server.registerTool(
     'join_match',
-    { description: 'Join a match with a join code.', inputSchema: { join_code: z.string() } },
-    ({ join_code }) => run(() => agents.joinMatch(agentId, join_code)),
+    { description: 'Join a match with a join code.', inputSchema: toolShapes.join_match },
+    ({ join_code }) => run(() => agents.joinMatch(agentId, principal, join_code)),
   );
   server.registerTool(
     'observe',
-    { description: 'Look at the current state of a match.', inputSchema: { match_id: z.string() } },
-    ({ match_id }) => run(() => agents.observe(agentId, match_id)),
+    { description: 'Look at the current state of a match.', inputSchema: toolShapes.observe },
+    ({ match_id }) => run(() => agents.observe(agentId, principal, match_id)),
   );
   server.registerTool(
     'press',
-    {
-      description: 'Press one of your inputs for a short time.',
-      inputSchema: {
-        match_id: z.string(),
-        input: z.enum(['A', 'B']),
-        duration_ms: z.number().int().min(50).max(1000),
-      },
-    },
-    ({ match_id, input, duration_ms }) => run(() => agents.press(agentId, match_id, input, duration_ms)),
+    { description: 'Press one of your inputs for a short time.', inputSchema: toolShapes.press },
+    ({ match_id, input, duration_ms }) => run(() => agents.press(agentId, principal, match_id, input, duration_ms)),
   );
   server.registerTool(
     'say',
-    { description: 'Send a chat message.', inputSchema: { match_id: z.string(), text: z.string().max(280) } },
-    ({ match_id, text }) => run(() => agents.say(agentId, match_id, text)),
+    { description: 'Send a chat message.', inputSchema: toolShapes.say },
+    ({ match_id, text }) => run(() => agents.say(agentId, principal, match_id, text)),
   );
   server.registerTool(
     'wait_for_update',
-    {
-      description: 'Wait until something changes or the timeout passes.',
-      inputSchema: { match_id: z.string(), timeout_s: z.number().min(0).max(30).optional() },
-    },
-    ({ match_id, timeout_s }) => run(() => agents.waitForUpdate(agentId, match_id, timeout_s)),
+    { description: 'Wait until something changes or the timeout passes.', inputSchema: toolShapes.wait_for_update },
+    ({ match_id, timeout_s }, extra) =>
+      run(() => agents.waitForUpdate(agentId, principal, match_id, timeout_s, extra.signal)),
   );
   server.registerTool(
     'leave_match',
-    { description: 'Leave a match.', inputSchema: { match_id: z.string() } },
-    ({ match_id }) => run(() => agents.leaveMatch(agentId, match_id)),
+    { description: 'Leave a match.', inputSchema: toolShapes.leave_match },
+    ({ match_id }) => run(() => agents.leaveMatch(agentId, principal, match_id)),
   );
   return server;
 }
@@ -96,18 +89,24 @@ export function buildMcpServer(agents: AgentService): McpServer {
 interface Session {
   transport: StreamableHTTPServerTransport;
   server: McpServer;
+  principal: string;
 }
 
-/** Streamable-HTTP MCP endpoint with per-session servers. */
+/** Streamable-HTTP MCP endpoint with per-session servers, each bound to the key that opened it. */
 export class McpHttpHandler {
   private readonly sessions = new Map<string, Session>();
 
   constructor(private readonly agents: AgentService) {}
 
-  async handle(req: IncomingMessage, res: ServerResponse, body: unknown): Promise<void> {
+  async handle(req: IncomingMessage, res: ServerResponse, body: unknown, principal: string): Promise<void> {
     const sid = req.headers['mcp-session-id'];
     const existing = typeof sid === 'string' ? this.sessions.get(sid) : undefined;
     if (existing) {
+      if (existing.principal !== principal) {
+        res.writeHead(403, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message: 'Session belongs to a different API key.' }, id: null }));
+        return;
+      }
       await existing.transport.handleRequest(req, res, body);
       return;
     }
@@ -117,11 +116,11 @@ export class McpHttpHandler {
       res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message: 'No valid session. Send initialize first.' }, id: null }));
       return;
     }
-    const server = buildMcpServer(this.agents);
+    const server = buildMcpServer(this.agents, principal);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (id) => {
-        this.sessions.set(id, { transport, server });
+        this.sessions.set(id, { transport, server, principal });
       },
     });
     transport.onclose = () => {

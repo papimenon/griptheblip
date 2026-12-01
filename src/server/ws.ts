@@ -1,8 +1,9 @@
 import type { Server } from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { ClientMsg, ServerMsg } from '../shared/types';
+import type { ServerMsg } from '../shared/types';
 import { WORK_TOGETHER, type Match, type Participant } from './match';
 import type { MatchManager } from './matchManager';
+import { wsMessageSchema } from './schemas';
 
 const MAX_MSG_BYTES = 4096;
 
@@ -13,12 +14,15 @@ export function attachWebSocket(server: Server, manager: MatchManager): WebSocke
   wss.on('connection', (ws: WebSocket) => {
     let match: Match | null = null;
     let me: Participant | null = null;
+    /** this socket's connection generation; once a newer socket attaches, this one is stale */
+    let gen = 0;
     const msgTimes: number[] = [];
 
     const send = (m: ServerMsg) => {
       if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(m));
     };
     const fail = (error: string, message?: string) => send({ t: 'error', error, ...(message ? { message } : {}) });
+    const current = (): boolean => me !== null && match !== null && me.connGen === gen;
 
     const enter = (m: Match, p: Participant) => {
       match = m;
@@ -31,73 +35,99 @@ export function attachWebSocket(server: Server, manager: MatchManager): WebSocke
         message: p.role === 'player' ? WORK_TOGETHER : '',
         chat: m.cfg.chat.enabled,
       });
-      m.attach(p, send);
+      // attach() closes any older socket for this participant; its close event is then ignored.
+      gen = m.attach(p, send, () => ws.close(4000, 'replaced by a newer connection'));
     };
 
-    ws.on('message', (data) => {
-      // crude flood protection: 120 messages / second / socket
-      const now = Date.now();
-      while (msgTimes.length && now - (msgTimes[0] as number) > 1000) msgTimes.shift();
-      if (msgTimes.length >= 120) return;
-      msgTimes.push(now);
-
-      let msg: ClientMsg;
-      try {
-        msg = JSON.parse(data.toString());
-      } catch {
-        return fail('bad_json');
-      }
-      if (!msg || typeof msg !== 'object') return fail('bad_message');
+    const dispatch = (data: unknown): void => {
+      const parsed = wsMessageSchema.safeParse(data);
+      if (!parsed.success) return fail('bad_message');
+      const msg = parsed.data;
 
       switch (msg.t) {
         case 'join': {
           if (me) return fail('already_joined');
           const r = manager.resolveCode(msg.code);
-          if (!r.ok) return fail(r.error, r.error === 'expired' ? 'That code has expired.' : 'No match with that code.');
-          const role = msg.role === 'spectator' ? 'spectator' : 'player';
-          const name = String(msg.name ?? '').trim() || (role === 'player' ? 'Player' : 'Spectator');
-          const res = r.match.addParticipant({ name, kind: 'human', role });
+          if (!r.ok) {
+            const text = { expired: 'That code has expired.', consumed: 'That match already has two players.', not_found: 'No match with that code.' }[r.error];
+            return fail(r.error, text);
+          }
+          const name = msg.name?.trim() || 'Player';
+          const res = r.match.addParticipant({ name, kind: 'human', role: 'player' });
           if (!res.ok) return fail(res.error, 'That match is not accepting players.');
           enter(r.match, res.participant);
           return;
         }
+        case 'spectate': {
+          if (me) return fail('already_joined');
+          const m = manager.resolveSpectator(msg.token);
+          if (!m) return fail('not_found', 'No match with that spectator link.');
+          const res = m.addParticipant({ name: msg.name?.trim() || 'Spectator', kind: 'human', role: 'spectator' });
+          if (!res.ok) return fail(res.error);
+          enter(m, res.participant);
+          return;
+        }
         case 'rejoin': {
-          const m = manager.get(String(msg.matchId));
-          const p = m?.getParticipant(String(msg.playerId));
-          if (!m || !p) return fail('not_found');
-          if (p.kind === 'agent') return fail('not_found');
+          const m = manager.get(msg.matchId);
+          const p = m?.getParticipant(msg.playerId);
+          if (!m || !p || p.kind === 'agent') return fail('not_found');
           if (me) return fail('already_joined');
           enter(m, p);
           return;
         }
+        default:
+      }
+
+      // Everything below controls a participant: only the current connection may do it.
+      if (!match || !me || !current()) return;
+      switch (msg.t) {
         case 'input':
-          if (match && me && (msg.input === 'A' || msg.input === 'B') && (msg.state === 'down' || msg.state === 'up')) {
-            match.input(me.id, msg.input, msg.state);
-          }
+          match.input(me.id, msg.input, msg.state);
           return;
         case 'press':
-          if (match && me) match.press(me.id, msg.input, Number(msg.duration_ms));
+          match.press(me.id, msg.input, msg.duration_ms);
           return;
-        case 'chat':
-          if (match && me) {
-            const r = match.say(me.id, String(msg.text ?? ''));
-            if (!r.ok) fail(r.error);
-          }
+        case 'chat': {
+          const r = match.say(me.id, msg.text);
+          if (!r.ok) fail(r.error);
           return;
+        }
         case 'leave':
-          if (match && me) {
-            match.leave(me);
-            match = null;
-            me = null;
-          }
+          match.leave(me);
+          match = null;
+          me = null;
           return;
         default:
-          fail('unknown_message');
+      }
+    };
+
+    ws.on('message', (data) => {
+      try {
+        // crude flood protection: 120 messages / second / socket
+        const now = Date.now();
+        while (msgTimes.length && now - (msgTimes[0] as number) > 1000) msgTimes.shift();
+        if (msgTimes.length >= 120) return;
+        msgTimes.push(now);
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(data.toString());
+        } catch {
+          return fail('bad_json');
+        }
+        dispatch(parsed);
+      } catch (e) {
+        // A bad payload must never take the server down.
+        console.error('ws handler error', e);
+        fail('internal_error');
       }
     });
 
     ws.on('close', () => {
-      if (match && me) match.disconnect(me);
+      try {
+        if (match && me) match.disconnect(me, gen);
+      } catch (e) {
+        console.error('ws close error', e);
+      }
     });
     ws.on('error', () => ws.terminate());
   });

@@ -24,6 +24,7 @@ export interface BotOptions {
 
 export interface BotResult {
   matchId: string;
+  agentId: string;
   outcome: string;
   timeToWinS?: number;
   failedRounds?: number;
@@ -34,14 +35,14 @@ type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-ex
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-export async function createMatch(baseUrl: string, preset = 'standard', extra: Json = {}): Promise<{ matchId: string; joinCode: string }> {
+export async function createMatch(baseUrl: string, preset = 'standard', extra: Json = {}): Promise<{ matchId: string; joinCode: string; spectatorToken: string }> {
   const res = await fetch(`${baseUrl}/api/matches`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ preset, ...extra }),
   });
   if (!res.ok) throw new Error(`create failed: ${res.status}`);
-  return (await res.json()) as { matchId: string; joinCode: string };
+  return (await res.json()) as { matchId: string; joinCode: string; spectatorToken: string };
 }
 
 export async function runBot(o: BotOptions): Promise<BotResult> {
@@ -72,10 +73,17 @@ export async function runBot(o: BotOptions): Promise<BotResult> {
     if (obs.result || obs.status === 'won') {
       const r = obs.result as Json | undefined;
       log(`${o.name}: match over ${JSON.stringify(r)}`);
-      return { matchId, outcome: r?.outcome ?? 'win', timeToWinS: r?.time_to_win_s, failedRounds: r?.failed_rounds, presses };
+      return { matchId, agentId, outcome: r?.outcome ?? 'win', timeToWinS: r?.time_to_win_s, failedRounds: r?.failed_rounds, presses };
     }
-    if (obs.status === 'waiting_for_partner' || obs.status === 'countdown') {
+    if (obs.status === 'waiting_for_partner') {
       await call('wait_for_update', { match_id: matchId, timeout_s: 1 }, agentId);
+      continue;
+    }
+    if (obs.status === 'countdown') {
+      // In turn-paced matches game time only passes through actions: spend some (inputs are
+      // ignored during the countdown). In real-time matches this is simply rejected.
+      await call('press', { match_id: matchId, input: 'A', duration_ms: 1000 }, agentId);
+      await sleep(250);
       continue;
     }
     if (!greeted) {
@@ -97,7 +105,7 @@ export async function runBot(o: BotOptions): Promise<BotResult> {
   }
   log(`${o.name}: timed out (last: ${lastAction})`);
   await call('leave_match', { match_id: matchId }, agentId).catch(() => {});
-  return { matchId, outcome: 'timeout', presses };
+  return { matchId, agentId, outcome: 'timeout', presses };
 }
 
 function parseArgs(argv: string[]): Record<string, string | boolean> {

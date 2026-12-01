@@ -72,7 +72,8 @@ export const INPUT_EVENT_KINDS = ['down', 'up', 'press', 'action'] as const;
 
 // ---- WebSocket protocol -------------------------------------------------
 export type ClientMsg =
-  | { t: 'join'; code: string; role: 'player' | 'spectator'; name?: string }
+  | { t: 'join'; code: string; name?: string }
+  | { t: 'spectate'; token: string; name?: string }
   | { t: 'rejoin'; matchId: string; playerId: string }
   | { t: 'input'; input: InputName; state: 'down' | 'up' }
   | { t: 'press'; input: InputName; duration_ms: number }

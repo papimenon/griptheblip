@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { Engine } from '../engine/engine';
 import { mulberry32 } from '../engine/rng';
@@ -31,13 +31,20 @@ export type MatchStatus = 'lobby' | 'running' | 'ended';
 export const WORK_TOGETHER = 'Work together.';
 
 export interface Participant {
+  /** secret capability for this participant; never written to logs or sent to other participants */
   id: string;
+  /** public, non-secret label used in logs ("p1", "p2", "s1") */
+  handle: string;
   name: string;
   kind: ParticipantKind;
   role: 'player' | 'spectator';
   seat: Seat | null;
   connected: boolean;
   send: ((m: ServerMsg) => void) | null;
+  /** closes the current connection (used when a newer connection takes over) */
+  close: (() => void) | null;
+  /** connection generation: bumped on every attach so stale sockets can be recognised */
+  connGen: number;
   pending: Set<Update>;
   waiters: Set<() => void>;
   pressTimes: number[];
@@ -69,6 +76,8 @@ export class Match {
   readonly id: string;
   readonly joinCode: string;
   readonly cfg: GameConfig;
+  /** capability for watching (reveals seats and events); handed only to the host, never to players */
+  readonly spectatorToken = randomBytes(16).toString('base64url');
   readonly createdAt: number;
   readonly seed: number;
   readonly paceChoice: PaceChoice;
@@ -90,9 +99,10 @@ export class Match {
   private timer: ReturnType<typeof setInterval> | null = null;
   private loopStart = 0;
   private ticksRun = 0;
+  private handleSeq = { p: 0, s: 0 };
 
   constructor(opts: MatchOptions) {
-    this.id = opts.id ?? randomUUID().slice(0, 8);
+    this.id = opts.id ?? randomBytes(12).toString('hex');
     this.joinCode = opts.joinCode;
     this.cfg = opts.cfg;
     this.seed = opts.seed;
@@ -131,28 +141,39 @@ export class Match {
     }
     const p: Participant = {
       id: opts.id ?? randomUUID(),
+      handle: opts.role === 'player' ? `p${++this.handleSeq.p}` : `s${++this.handleSeq.s}`,
       name: opts.name.slice(0, 40) || (opts.role === 'player' ? 'Player' : 'Spectator'),
       kind: opts.kind,
       role: opts.role,
       seat: null,
       connected: true,
       send: null,
+      close: null,
+      connGen: 0,
       pending: new Set(),
       waiters: new Set(),
       pressTimes: [],
     };
     this.participants.set(p.id, p);
     this.touch();
-    this.log.append({ k: 'join', at: this.sinceCreated(), id: p.id, name: p.name, kind: p.kind, role: p.role });
+    this.log.append({ k: 'join', at: this.sinceCreated(), who: p.handle, name: p.name, kind: p.kind, role: p.role });
     if (opts.role === 'player' && this.players.length === 2) this.start();
     else this.broadcast({ t: 'lobby', players: this.players.length }, 'player');
     return { ok: true, participant: p };
   }
 
-  /** Attach a live connection and push the current state to it. */
-  attach(p: Participant, send: (m: ServerMsg) => void): void {
+  /**
+   * Attach a live connection and push the current state to it. A newer connection supersedes
+   * (and closes) the previous one. Returns this connection's generation.
+   */
+  attach(p: Participant, send: (m: ServerMsg) => void, close: (() => void) | null = null): number {
+    const old = p.close;
+    p.connGen += 1;
+    const gen = p.connGen;
     p.send = send;
+    p.close = close;
     p.connected = true;
+    if (old) old();
     this.touch();
     if (this.cfg.chat.enabled) {
       if (p.role === 'player') send({ t: 'chatlog', entries: this.chatFor(p.id) as ChatEntryPlayer[] });
@@ -163,11 +184,15 @@ export class Match {
     if (this.status === 'lobby') send({ t: 'lobby', players: this.players.length });
     this.sendState(p);
     if (this.status === 'ended' && this.result) send({ t: 'ended', result: this.result });
+    return gen;
   }
 
-  disconnect(p: Participant): void {
+  /** A connection went away. Ignored when it was already superseded by a newer one. */
+  disconnect(p: Participant, gen: number): void {
+    if (p.connGen !== gen) return;
     p.connected = false;
     p.send = null;
+    p.close = null;
     if (this.engine && this.pace === 'realtime' && p.seat) this.engine.releaseAll(p.seat);
   }
 
@@ -182,10 +207,11 @@ export class Match {
       this.participants.delete(p.id);
       this.broadcast({ t: 'lobby', players: this.players.length }, 'player');
     } else if (this.status === 'running') {
-      this.log.append({ k: 'leave', at: this.sinceCreated(), id: p.id });
+      this.log.append({ k: 'leave', at: this.sinceCreated(), who: p.handle });
       this.abandon();
     }
     p.send = null;
+    p.close = null;
     p.connected = false;
   }
 
@@ -212,7 +238,7 @@ export class Match {
       k: 'start',
       at: this.sinceCreated(),
       pace: this.pace,
-      seats: Object.fromEntries(this.players.map((p) => [p.seat as string, { id: p.id, name: p.name, kind: p.kind }])),
+      seats: Object.fromEntries(this.players.map((p) => [p.seat as string, { who: p.handle, name: p.name, kind: p.kind }])),
     });
     this.engine = new Engine(this.cfg, this.seed, this.pace, (e) => this.onEngineEvent(e));
     this.broadcastState();
@@ -387,7 +413,7 @@ export class Match {
     const r = this.chat.post(p.id, text, now, now - (this.startedAt ?? now));
     if (!r.ok) return { ok: false, error: r.error };
     this.touch();
-    this.log.append({ k: 'chat', at: this.sinceCreated(), tick: this.engine?.tickCount ?? 0, from: p.id, seat: p.seat, text: r.record.text });
+    this.log.append({ k: 'chat', at: this.sinceCreated(), tick: this.engine?.tickCount ?? 0, who: p.handle, seat: p.seat, text: r.record.text });
     for (const q of this.participants.values()) {
       if (!q.send) continue;
       if (q.role === 'player') {
@@ -454,8 +480,11 @@ export class Match {
     for (const w of [...p.waiters]) w();
   }
 
-  /** Long-poll: resolves when something the player cares about happens, or on timeout. */
-  waitForUpdate(id: string, timeoutMs: number): Promise<Update[]> {
+  /**
+   * Long-poll: resolves when something the player cares about happens, or on timeout.
+   * Aborting (client disconnect) removes the waiter and resolves empty without consuming updates.
+   */
+  waitForUpdate(id: string, timeoutMs: number, signal?: AbortSignal): Promise<Update[]> {
     const p = this.playerOf(id);
     if (!p) return Promise.resolve([]);
     this.touch();
@@ -465,15 +494,25 @@ export class Match {
       p.pending.clear();
       return out;
     };
+    if (signal?.aborted) return Promise.resolve([]);
     if (p.pending.size > 0) return Promise.resolve(drain());
     return new Promise((resolve) => {
-      const done = () => {
+      const cleanup = () => {
         clearTimeout(t);
         p.waiters.delete(done);
+        signal?.removeEventListener('abort', onAbort);
+      };
+      const done = () => {
+        cleanup();
         resolve(drain());
+      };
+      const onAbort = () => {
+        cleanup();
+        resolve([]);
       };
       const t = setTimeout(done, timeoutMs);
       p.waiters.add(done);
+      signal?.addEventListener('abort', onAbort, { once: true });
     });
   }
 

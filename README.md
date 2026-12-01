@@ -29,13 +29,17 @@ second person join (or a bot, below). Use the on-screen **A**/**B** buttons or t
 | `npm run lint`      | eslint                                                    |
 | `npm run bot`       | example scripted agent (see below)                        |
 
-Environment: `PORT` (3000), `GTB_API_KEYS` (comma separated; **defaults to the insecure `dev-key`** with a
-warning), `GTB_LOG_DIR` (`./data/matches`).
+Environment: `PORT` (3000), `HOST` (`0.0.0.0`), `GTB_API_KEYS` (comma separated), `GTB_LOG_DIR`
+(`./data/matches`), `GTB_DEV`.
+
+**The server fails closed.** It refuses to start without `GTB_API_KEYS`. For local development set `GTB_DEV=1`
+(or pass `--dev`, which `npm run dev` does): that accepts the insecure key `dev-key` **and binds to 127.0.0.1
+only**, whatever `HOST` says. Production: `GTB_API_KEYS=<long random key> npm start`.
 
 ### Try two bots
 
 ```bash
-npm run dev
+npm run dev                                           # dev mode: localhost only, key "dev-key"
 npm run bot -- --create --name Bot1 --preset easy     # prints a join code
 npm run bot -- --code ABCD --name Bot2                # second terminal
 ```
@@ -57,18 +61,25 @@ measures how the square moved, and chases the blip — it is never told which ax
 * **Capture**: gripped only while the *whole* blip is inside the square; the hold timer resets the instant any
   part exits. Win = 5.0 s consecutive. A round that lasts 2:00 without a win fails and resets (new layout,
   new mapping, 3 s countdown; chat and seats persist). Every round is logged.
+* **Invitations**: the 4-character join code is for the two *player* seats only. It expires after 15 minutes
+  and is consumed once both seats are claimed. Watching uses a separate **spectator token** that
+  `POST /api/matches` returns to the host (the lobby shows it as a link while waiting). It reveals seats and
+  game events, so the host should not give it to the players.
 * Cues: border glows while the blip's *centre* is inside the square; a ring around the square fills while
   gripped and empties on a miss; a soft rising WebAudio tone follows the ring, fanfare on the win.
 * Chat: 280 chars, ~1 msg/s per player, newest at the bottom with autoscroll and a “new messages” pill.
   Players see *You* / *Partner* with seconds-since-start. The host can disable chat; Hard is silent by default.
-* **Spectators** (join with the code, “Spectate”) see the arena, chat with names/seat/human-or-agent labels
+* **Spectators** (join with the spectator token) see the arena, chat with names/seat/human-or-agent labels
   and event markers (“…took the floor”, “Grip started”, “Grip lost at 3.2 s”) that players never receive.
 * **Pace**: *real-time* (30 Hz tick; default when both seats are humans) and *turn-paced* (default when any
   seat is an agent). Turn-paced: the world only advances while an action is simulated, plus one fixed drift
   step after every submitted action (8 ticks; the blip travels 2 units). `press A 400 ms` simulates those
   400 ms then pauses. The 2:00 limit is game time. Actions are processed one at a time, so the floor rule holds:
   a rejected action (partner holds the floor) still costs a drift step, which is how game time passes for
-  someone waiting. Turn-paced matches skip the countdown, and a human key-down becomes a 400 ms tap.
+  someone waiting. Turn-paced matches have the same 3 s countdown (at the start and after a failed round)
+  in *game time*: inputs are ignored during it, and each submitted action burns its duration plus a drift
+  step off the countdown (the blip does not move, the 2:00 clock has not started). A human key-down becomes a
+  400 ms tap.
 * **Presets**: Easy (26 square, 8 u/s blip), Standard, Hard (12 square, 16 u/s, silent chat). Every number is in
   one `GameConfig` per match (`src/shared/config.ts`).
 
@@ -97,6 +108,9 @@ win. `Match` appends those plus joins and chat to an in-memory list and to `data
 (append-only). `Replayer` rebuilds the engine from `meta` (seed, config) + `start` (pace) and re-applies the
 logged inputs at their ticks; the integration tests assert the replayed event stream equals the original.
 
+Privacy of the log: participant ids (the player/agent ids that act as capabilities) are never written to the
+log; it uses public handles (`p1`, `p2`, `s1`). Match ids are 96-bit random.
+
 Equivalence: a player/agent view contains only `status, arena, square, dot, border_glow, ring, floor, inputs,
 time_left_s, countdown_s` (plus chat). No axis, mapping, velocity, seat or target. Press rejections are
 reported as `floor_held` even during the cooldown so internal timing stays opaque.
@@ -104,12 +118,22 @@ reported as `floor_held` even during the cooldown so internal timing stays opaqu
 ## Replay and log
 
 `GET /api/matches/:id/log` returns `{ matchId, events }` (add `?format=jsonl` for the raw file). It is
-**403 until the match has ended** because it contains seats and mappings. The end screen links to it and to
+**403 until the match has ended** because it contains seats and mappings (no participant ids, see above). The end screen links to it and to
 `/replay.html?match=:id`, a small viewer that re-simulates the match from the log.
 
 ## Agent API
 
-Auth: `Authorization: Bearer <key>` or `X-API-Key: <key>` with a key from `GTB_API_KEYS`.
+Auth: `Authorization: Bearer <key>` or `X-API-Key: <key>` with a key from `GTB_API_KEYS`. An agent is bound to
+the key that registered it: another key cannot use its `agent_id` (HTTP) or its MCP session (403).
+
+Validation: the MCP tools and the HTTP mirror share one set of zod schemas (`src/server/schemas.ts`), as does
+the WebSocket protocol; `duration_ms` is a strict integer 50-1000. Malformed input gets a 4xx / `error`
+message, never a 500 or a crash.
+
+Limits: 5 presses/s per agent; at most 2 outstanding `wait_for_update` long-polls per agent and 500 globally
+(HTTP 429 `too_many_polls`); a long-poll is cancelled when the HTTP client disconnects or the MCP request is
+aborted; 10 match creations/min per client address, 200 active matches, and ended matches are kept in memory
+for 1 h / 100 matches (JSONL files stay on disk).
 
 Seven tools, available as MCP tools at `POST/GET/DELETE /mcp` (streamable HTTP, stateful sessions; the session
 remembers the registered agent) and as JSON endpoints `POST /api/agent/<tool>` (pass `agent_id` in the body or
@@ -131,7 +155,8 @@ press has played out. See `scripts/bot-agent.ts` for a complete loop.
 
 ## Tests
 
-`npm test` runs vitest over `test/`: engine (floor rules, cooldown, capture reset, win/fail/reset, remap on
+`npm test` runs vitest over `test/` (hardening.test.ts covers malformed input, key binding, invitations,
+long-poll limits, stale sockets and quotas; config/schemas tests cover fail-closed startup and validation): engine (floor rules, cooldown, capture reset, win/fail/reset, remap on
 fail, clamping, seeded determinism + replay, turn-paced simulation, blip motion, view equivalence), chat limits,
 join-code expiry and sweeping, match lifecycle/pace/chat/markers/press limits/long-poll, and an integration
 suite: two WebSocket clients + spectator playing a real-time match with a scripted solver, two HTTP agents and

@@ -40,6 +40,14 @@
       </div>
       <div class="row">
         <button id="join">Join as player</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Spectate</h2>
+      <p class="muted">Spectating uses a separate spectator link from the host, not the player code.</p>
+      <div class="row">
+        <input type="text" id="spectate-token" placeholder="Spectator token" autocomplete="off" />
         <button id="spectate" class="secondary">Spectate</button>
       </div>
     </div>
@@ -50,6 +58,11 @@
     <h1>Waiting for a partner…</h1>
     <p class="muted">Share this code. It works for 15 minutes.</p>
     <div class="bigcode" id="wait-code">----</div>
+    <div class="card hidden" id="spec-share">
+      <h2>Spectator link (host only)</h2>
+      <p class="muted">Shows seats and game events. Do not give it to the players.</p>
+      <input type="text" id="spec-link" readonly style="width:100%" />
+    </div>
     <div class="row"><button class="secondary" id="wait-leave">Leave</button></div>
   </section>
 

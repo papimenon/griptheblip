@@ -8,6 +8,10 @@ import { attachWebSocket } from './ws';
 
 export interface AppOptions extends ManagerOptions {
   port?: number;
+  host?: string;
+  maxPollsPerAgent?: number;
+  maxPollsGlobal?: number;
+  createsPerMinute?: number;
   apiKeys: string[];
   publicDir: string;
 }
@@ -23,13 +27,13 @@ export interface App {
 
 export async function startApp(opts: AppOptions): Promise<App> {
   const manager = new MatchManager(opts);
-  const agents = new AgentService(manager);
+  const agents = new AgentService(manager, { maxPollsPerAgent: opts.maxPollsPerAgent, maxPollsGlobal: opts.maxPollsGlobal });
   const mcp = new McpHttpHandler(agents);
-  const server = createHttpServer({ manager, agents, mcp, apiKeys: opts.apiKeys, publicDir: opts.publicDir });
+  const server = createHttpServer({ manager, agents, mcp, apiKeys: opts.apiKeys, publicDir: opts.publicDir, createsPerMinute: opts.createsPerMinute });
   const wss = attachWebSocket(server, manager);
   const sweeper = setInterval(() => manager.sweep(), 30_000);
   sweeper.unref();
-  await new Promise<void>((resolve) => server.listen(opts.port ?? 0, resolve));
+  await new Promise<void>((resolve) => server.listen(opts.port ?? 0, opts.host ?? '127.0.0.1', resolve));
   const port = (server.address() as AddressInfo).port;
   return {
     server,

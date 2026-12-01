@@ -36,7 +36,8 @@ class WsPlayer {
   readonly solver = new Solver();
   private constructor(readonly ws: WebSocket) {}
 
-  static async connect(baseUrl: string, code: string, role: 'player' | 'spectator', name: string): Promise<WsPlayer> {
+  /** `codeOrToken` is the player join code, or the spectator token when role is 'spectator'. */
+  static async connect(baseUrl: string, codeOrToken: string, role: 'player' | 'spectator', name: string): Promise<WsPlayer> {
     const ws = new WebSocket(baseUrl.replace('http', 'ws') + '/ws');
     const p = new WsPlayer(ws);
     ws.on('message', (d) => {
@@ -50,7 +51,7 @@ class WsPlayer {
       ws.once('open', () => res());
       ws.once('error', rej);
     });
-    ws.send(JSON.stringify({ t: 'join', code, role, name }));
+    ws.send(JSON.stringify(role === 'player' ? { t: 'join', code: codeOrToken, name } : { t: 'spectate', token: codeOrToken, name }));
     await p.waitFor((m) => m.t === 'joined' || m.t === 'error');
     return p;
   }
@@ -89,14 +90,16 @@ class WsPlayer {
       }
       const before = this.view as PlayerView;
       this.send({ t: 'input', input: act.input, state: 'down' });
-      await sleep(Math.min(40, act.ms));
-      const mine = this.view?.floor === 'you';
-      await sleep(Math.max(0, act.ms - 40));
+      await sleep(act.ms);
       this.send({ t: 'input', input: act.input, state: 'up' });
-      await sleep(70);
+      await sleep(90);
+      // The floor stays with the mover for 300 ms after release, so seeing 'you' now means the
+      // press was accepted (a blocked press leaves the floor with the partner) even if the state
+      // stream lags under load.
+      const mine = this.view?.floor === 'you';
       if (mine && this.view) this.solver.learn(act.input, act.ms, before as Obs, this.view as Obs);
     }
-    if (!this.result) throw new Error('did not finish in time');
+    if (!this.result) throw new Error(`did not finish in time: view=${JSON.stringify(this.view)} model=${JSON.stringify(this.solver.model)} speed=${this.solver.speed}`);
     return this.result;
   }
 
@@ -112,14 +115,18 @@ describe('real-time match: two browser (WebSocket) clients + spectator', () => {
   it('plays to a win with a scripted solver, with a replayable log', async () => {
     const m = await createMatch(app.url, 'easy', { pace: 'realtime' });
     const a = await WsPlayer.connect(app.url, m.joinCode, 'player', 'Ann');
-    const spec = await WsPlayer.connect(app.url, m.joinCode, 'spectator', 'Sam');
+    // the player code is NOT a spectator capability; the separate token is
+    const noSpec = await WsPlayer.connect(app.url, m.joinCode, 'spectator', 'Mallory');
+    expect(noSpec.msgs.find((x) => x.t === 'error')).toMatchObject({ error: 'not_found' });
+    noSpec.close();
+    const spec = await WsPlayer.connect(app.url, m.spectatorToken, 'spectator', 'Sam');
     const b = await WsPlayer.connect(app.url, m.joinCode, 'player', 'Bea');
 
     // players are told only "Work together."; third player is refused
     const joined = a.msgs.find((x) => x.t === 'joined');
     expect(joined).toMatchObject({ message: 'Work together.', chat: true, role: 'player' });
     const extra = await WsPlayer.connect(app.url, m.joinCode, 'player', 'Eve');
-    expect(extra.msgs.find((x) => x.t === 'error')).toMatchObject({ error: 'match_started' });
+    expect(extra.msgs.find((x) => x.t === 'error')).toMatchObject({ error: 'consumed' }); // invitation spent
     extra.close();
 
     // the log is withheld while the match is live (it contains seats + mappings)
@@ -155,6 +162,11 @@ describe('real-time match: two browser (WebSocket) clients + spectator', () => {
     expect(existsSync(file)).toBe(true);
     const fileLines = readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { k: string });
     expect(fileLines).toEqual(events);
+    // participant capabilities never reach the public log or the file
+    for (const pid of [a.playerId, b.playerId, spec.playerId]) {
+      expect(JSON.stringify(events)).not.toContain(pid);
+      expect(readFileSync(file, 'utf8')).not.toContain(pid);
+    }
     const meta = events.find((e) => e.k === 'meta') as unknown as { seed: number; config: never };
     const start = events.find((e) => e.k === 'start') as unknown as { pace: 'realtime' };
     const end = events.find((e) => e.k === 'end') as unknown as { tick: number };
@@ -188,6 +200,11 @@ describe('turn-paced match: two HTTP agents', () => {
     const meta = events.find((e) => e.k === 'meta') as unknown as { seed: number; config: never };
     const start = events.find((e) => e.k === 'start') as unknown as { pace: 'turn'; seats: Record<string, { kind: string }> };
     expect(start.pace).toBe('turn');
+    // agent ids are bearer-style capabilities: never in the public log
+    expect(JSON.stringify(events)).not.toContain(r1.agentId);
+    expect(JSON.stringify(events)).not.toContain(r2.agentId);
+    // the turn-paced match began with a countdown of game time
+    expect(events.find((e) => e.k === 'round_start')).toMatchObject({ countdownMs: 3000 });
     expect(Object.values(start.seats).map((s) => s.kind)).toEqual(['agent', 'agent']);
     const engineEvents = events.filter((e) => 'tick' in e && e.k !== 'chat' && e.k !== 'end') as unknown as EngineEvent[];
     const rep = new Replayer({ seed: meta.seed, pace: 'turn', config: meta.config }, engineEvents);
@@ -209,6 +226,9 @@ describe('agent HTTP API', () => {
     expect(viaHeader.status).toBe(200);
   });
 
+  const observe = async (agentId: string, matchId: string) =>
+    (await (await call('observe', { agent_id: agentId, match_id: matchId })).json()) as Record<string, any>;
+
   it('observe returns only perceivable fields and labels partner chat; press reports floor rejection', async () => {
     const m = await createMatch(app.url, 'standard', { pace: 'turn' });
     const reg = async (n: string) => ((await (await call('register_agent', { display_name: n })).json()) as { agent_id: string }).agent_id;
@@ -218,6 +238,18 @@ describe('agent HTTP API', () => {
     const early = (await (await call('observe', { agent_id: a, match_id: m.matchId })).json()) as Record<string, unknown>;
     expect(early.status).toBe('waiting_for_partner');
     await call('join_match', { agent_id: b, join_code: m.joinCode });
+
+    // turn-paced matches start with a 3 s countdown of game time: inputs are ignored, action time passes
+    const early2 = (await (await call('observe', { agent_id: a, match_id: m.matchId })).json()) as Record<string, any>;
+    expect(early2.status).toBe('countdown');
+    const cd = (await (await call('press', { agent_id: a, match_id: m.matchId, input: 'A', duration_ms: 1000 })).json()) as Record<string, any>;
+    expect(cd).toMatchObject({ accepted: false, reason: 'not_playing' });
+    expect(cd.snapshot.countdown_s).toBeLessThan(3);
+    for (let i = 0; i < 6 && (await observe(a, m.matchId)).status === 'countdown'; i++) {
+      await call('press', { agent_id: b, match_id: m.matchId, input: 'A', duration_ms: 1000 });
+      await sleep(210); // stay under the 5 presses/s limit
+    }
+    expect((await observe(a, m.matchId)).status).toBe('playing');
 
     const obs = (await (await call('observe', { agent_id: a, match_id: m.matchId })).json()) as Record<string, unknown>;
     expect(Object.keys(obs).sort()).toEqual(
@@ -293,6 +325,9 @@ describe('MCP endpoint (streamable HTTP)', () => {
     const { tools } = await c.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([...TOOL_NAMES].sort());
     expect(tools).toHaveLength(7);
+    // argument schemas come from the shared zod shapes: strict integer duration in 50..1000
+    const press = tools.find((t) => t.name === 'press');
+    expect(press?.inputSchema.properties).toMatchObject({ duration_ms: { type: 'integer', minimum: 50, maximum: 1000 } });
     for (const t of tools) {
       expect(t.description ?? '').not.toMatch(/target|axis|goal|floor|cooldown|capture|grip|blip|square|seat/i);
     }
@@ -320,8 +355,13 @@ describe('MCP endpoint (streamable HTTP)', () => {
         expect(JSON.stringify(obs)).not.toMatch(/target|axis|goal|velocity|mapping/i);
         break;
       }
-      if (obs.status === 'waiting_for_partner' || obs.status === 'countdown') {
+      if (obs.status === 'waiting_for_partner') {
         await tool(c, 'wait_for_update', { match_id: matchId, timeout_s: 1 });
+        continue;
+      }
+      if (obs.status === 'countdown') {
+        await tool(c, 'press', { match_id: matchId, input: 'A', duration_ms: 1000 }); // spends game time
+        await sleep(250);
         continue;
       }
       const act = solver.next(obs as unknown as Obs);

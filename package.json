@@ -8,7 +8,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "dev": "npm run build:client && tsx watch src/server/index.ts",
+    "dev": "npm run build:client && tsx watch src/server/index.ts --dev",
     "start": "node dist/server.js",
     "build": "npm run build:server && npm run build:client",
     "build:server": "node scripts/build.mjs server",

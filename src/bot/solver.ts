@@ -84,6 +84,8 @@ export class Solver {
     const other = input === 'A' ? 'B' : 'A';
     const o = this.model[other];
     if (o && o.axis === eff.axis && o.sign === eff.sign) this.model[other] = null;
-    if (ms >= 100 && big > 1) this.speed = Math.abs(d) / ms;
+    // Smoothed and bounded: a single noisy measurement (late state, delayed press) must not be able
+    // to make the controller overshoot and oscillate.
+    if (ms >= 100 && big > 1) this.speed = Math.min(0.06, Math.max(0.015, 0.7 * this.speed + 0.3 * (Math.abs(d) / ms)));
   }
 }

@@ -24,19 +24,22 @@ export class Replayer {
   private readonly inputs: InputEvent[];
   private idx = 0;
 
-  constructor(
-    meta: ReplayMeta,
-    logged: EngineEvent[],
-    private readonly endTick = Infinity,
-  ) {
+  /** Last tick that was recorded; the replay never advances beyond it. */
+  readonly endTick: number;
+
+  /** `endTick` defaults to the last tick seen in the log, so an abandoned match stops where it did. */
+  constructor(meta: ReplayMeta, logged: EngineEvent[], endTick?: number) {
     this.engine = new Engine(meta.config, meta.seed, meta.pace, (e) => this.events.push(e));
     this.inputs = logged.filter(isInputEvent);
+    this.endTick = endTick ?? logged.reduce((m, e) => Math.max(m, e.tick), 0);
   }
 
   get finished(): boolean {
     if (this.engine.phase === 'won') return true;
     if (this.engine.pace === 'turn') return this.idx >= this.inputs.length;
-    return this.idx >= this.inputs.length && this.engine.tickCount >= this.endTick;
+    if (this.engine.tickCount < this.endTick) return false;
+    const next = this.inputs[this.idx];
+    return !next || next.tick > this.endTick;
   }
 
   /** Advance one tick (real-time) or one action (turn-paced). */
@@ -49,7 +52,7 @@ export class Replayer {
       return;
     }
     this.applyDue();
-    eng.tick();
+    if (eng.tickCount < this.endTick) eng.tick();
   }
 
   private applyDue(): void {

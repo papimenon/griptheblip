@@ -83,21 +83,30 @@ async function createMatch(): Promise<void> {
     }),
   });
   if (!res.ok) return lobbyError('Could not create a match.');
-  const m = (await res.json()) as { joinCode: string };
+  const m = (await res.json()) as { joinCode: string; spectatorToken: string };
   joinCode = m.joinCode;
-  join(m.joinCode, 'player', ($('host-name') as HTMLInputElement).value);
+  const link = $('spec-link') as HTMLInputElement;
+  link.value = `${location.origin}/?spectate=${m.spectatorToken}`;
+  $('spec-share').classList.remove('hidden');
+  join(m.joinCode, ($('host-name') as HTMLInputElement).value);
 }
 
-function join(code: string, r: 'player' | 'spectator', name: string): void {
+function join(code: string, name: string): void {
   sound.unlock();
-  role = r;
+  role = 'player';
   joinCode = code.toUpperCase();
-  connect(() => send({ t: 'join', code: joinCode, role: r, name }));
+  connect(() => send({ t: 'join', code: joinCode, name }));
+}
+
+function spectate(token: string, name: string): void {
+  sound.unlock();
+  role = 'spectator';
+  connect(() => send({ t: 'spectate', token: token.trim(), name }));
 }
 
 $('create').addEventListener('click', () => void createMatch());
-$('join').addEventListener('click', () => join(($('code') as HTMLInputElement).value, 'player', ($('join-name') as HTMLInputElement).value));
-$('spectate').addEventListener('click', () => join(($('code') as HTMLInputElement).value, 'spectator', ($('join-name') as HTMLInputElement).value));
+$('join').addEventListener('click', () => join(($('code') as HTMLInputElement).value, ($('join-name') as HTMLInputElement).value));
+$('spectate').addEventListener('click', () => spectate(($('spectate-token') as HTMLInputElement).value, ($('join-name') as HTMLInputElement).value));
 $('wait-leave').addEventListener('click', () => {
   send({ t: 'leave' });
   store.set(null);
@@ -340,5 +349,8 @@ if (saved) {
   connect(() => send({ t: 'rejoin', matchId: saved.matchId, playerId: saved.playerId }));
   ($('code') as HTMLInputElement).value = '';
 }
-const qcode = new URLSearchParams(location.search).get('code');
+const params = new URLSearchParams(location.search);
+const qcode = params.get('code');
 if (qcode) ($('code') as HTMLInputElement).value = qcode.toUpperCase();
+const qspec = params.get('spectate');
+if (qspec) ($('spectate-token') as HTMLInputElement).value = qspec;

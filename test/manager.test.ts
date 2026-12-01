@@ -2,7 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { CODE_ALPHABET, MatchManager } from '../src/server/matchManager';
 import { FakeClock } from './helpers';
 
-const mk = (clock = new FakeClock()) => ({ clock, mgr: new MatchManager({ clock, autoTick: false, idleTimeoutMs: 60_000 }) });
+import type { ManagerOptions } from '../src/server/matchManager';
+
+const mk = (clock = new FakeClock(), opts: ManagerOptions = {}) => ({
+  clock,
+  mgr: new MatchManager({ clock, autoTick: false, idleTimeoutMs: 60_000, maxActiveMatches: 1000, ...opts }),
+});
 
 describe('join codes', () => {
   it('are 4 characters from the unambiguous alphabet and unique per match', () => {
@@ -71,5 +76,87 @@ describe('join codes', () => {
     expect(mgr.create({ preset: 'standard', chat: false }).cfg.chat.enabled).toBe(false);
     expect(mgr.create({ preset: 'hard' }).cfg.chat.enabled).toBe(false);
     expect(mgr.create({ preset: 'hard', chat: true }).cfg.chat.enabled).toBe(true);
+  });
+});
+
+describe('invitation lifecycle', () => {
+  it('consumes the player code once both seats are claimed', () => {
+    const { mgr } = mk();
+    const m = mgr.create();
+    m.addParticipant({ name: 'a', kind: 'human', role: 'player' });
+    expect(mgr.resolveCode(m.joinCode).ok).toBe(true); // one seat still free
+    m.addParticipant({ name: 'b', kind: 'human', role: 'player' });
+    expect(mgr.resolveCode(m.joinCode)).toEqual({ ok: false, error: 'consumed' });
+    expect(mgr.resolveCode(m.joinCode)).toEqual({ ok: false, error: 'not_found' }); // and it is gone
+    m.dispose();
+  });
+
+  it('a lobby slot freed by leaving keeps the code usable', () => {
+    const { mgr } = mk();
+    const m = mgr.create();
+    const a = m.addParticipant({ name: 'a', kind: 'human', role: 'player' });
+    if (!a.ok) throw new Error('join');
+    m.leave(a.participant);
+    expect(mgr.resolveCode(m.joinCode).ok).toBe(true);
+  });
+
+  it('spectating needs the separate spectator token, never the player code', () => {
+    const { mgr } = mk();
+    const m = mgr.create();
+    expect(m.spectatorToken.length).toBeGreaterThanOrEqual(20);
+    expect(m.spectatorToken).not.toBe(m.joinCode);
+    expect(mgr.resolveSpectator(m.spectatorToken)?.id).toBe(m.id);
+    expect(mgr.resolveSpectator(m.joinCode)).toBeNull();
+    expect(mgr.resolveSpectator('nope')).toBeNull();
+    // the spectator token outlives the (expired) player code while the match is live
+    m.addParticipant({ name: 'a', kind: 'human', role: 'player' });
+    m.addParticipant({ name: 'b', kind: 'human', role: 'player' });
+    expect(mgr.resolveSpectator(m.spectatorToken)?.id).toBe(m.id);
+    m.dispose();
+  });
+
+  it('match ids are long, unguessable hex', () => {
+    const { mgr } = mk();
+    expect(mgr.create().id).toMatch(/^[0-9a-f]{24}$/);
+  });
+});
+
+describe('quota and retention', () => {
+  it('caps active (lobby + running) matches', () => {
+    const { mgr } = mk(new FakeClock(), { maxActiveMatches: 3 });
+    for (let i = 0; i < 3; i++) mgr.create();
+    expect(() => mgr.create()).toThrow(/match limit/);
+  });
+
+  it('ended matches do not count against the active cap, and are evicted past the retention cap', () => {
+    const { mgr } = mk(new FakeClock(), { maxActiveMatches: 2, maxEndedMatches: 2 });
+    const ids: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const m = mgr.create();
+      ids.push(m.id);
+      m.addParticipant({ name: 'a', kind: 'human', role: 'player' });
+      m.addParticipant({ name: 'b', kind: 'human', role: 'player' });
+      m.abandon();
+    }
+    mgr.evictEnded();
+    expect(mgr.count()).toBe(2);
+    expect(mgr.get(ids[0] as string)).toBeUndefined(); // oldest evicted
+    expect(mgr.get(ids[5] as string)).toBeDefined(); // newest kept
+    const kept = mgr.get(ids[5] as string)!;
+    expect(mgr.resolveSpectator(kept.spectatorToken)).toBeNull(); // ended matches cannot be watched
+  });
+
+  it('evicts ended matches after the retention time (and frees their codes/tokens)', () => {
+    const { mgr, clock } = mk(new FakeClock(), { endedRetentionMs: 60_000 });
+    const m = mgr.create();
+    m.addParticipant({ name: 'a', kind: 'human', role: 'player' });
+    m.addParticipant({ name: 'b', kind: 'human', role: 'player' });
+    m.abandon();
+    clock.advance(59_000);
+    mgr.sweep();
+    expect(mgr.get(m.id)).toBeDefined();
+    clock.advance(1_000);
+    mgr.sweep();
+    expect(mgr.get(m.id)).toBeUndefined();
   });
 });

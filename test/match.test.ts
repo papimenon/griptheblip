@@ -251,3 +251,83 @@ describe('wait_for_update', () => {
     expect(await waiting).toEqual(['match_ended']);
   });
 });
+
+describe('log redaction', () => {
+  it('never writes participant ids (capabilities) to the log; uses public handles', () => {
+    const { match } = setup({ pace: 'turn' });
+    const a = join(match, 'Ann', 'agent');
+    const b = join(match, 'Bea', 'human');
+    match.say(a.id, 'hello');
+    match.press(b.id, 'A', 100);
+    match.leave(a);
+    const dump = JSON.stringify(match.log.lines);
+    expect(dump).not.toContain(a.id);
+    expect(dump).not.toContain(b.id);
+    expect(dump).toContain(a.handle);
+    expect(match.log.lines.find((l) => l.k === 'chat')).toMatchObject({ who: a.handle });
+    expect(match.log.lines.find((l) => l.k === 'start')).toMatchObject({ seats: expect.any(Object) });
+    expect(a.handle).not.toBe(b.handle);
+  });
+});
+
+describe('connection generations (stale sockets)', () => {
+  it('a newer connection supersedes and closes the old one; the stale close does not clear the new one', () => {
+    const { match } = setup({ pace: 'realtime' });
+    const a = join(match, 'a');
+    join(match, 'b');
+    const got1: ServerMsg[] = [];
+    const got2: ServerMsg[] = [];
+    let closed1 = 0;
+    const gen1 = match.attach(a, (m) => got1.push(m), () => closed1++);
+    const gen2 = match.attach(a, (m) => got2.push(m), null);
+    expect(gen2).toBeGreaterThan(gen1);
+    expect(closed1).toBe(1);
+    expect(a.connGen).toBe(gen2);
+    // the old socket's close event arrives late
+    match.disconnect(a, gen1);
+    expect(a.connected).toBe(true);
+    expect(a.send).not.toBeNull();
+    match.tickOnce();
+    expect(got2.some((m) => m.t === 'state')).toBe(true);
+    expect(got1.filter((m) => m.t === 'state').length).toBe(1); // only the snapshot from its own attach
+    // the current socket's close does take effect
+    match.disconnect(a, gen2);
+    expect(a.connected).toBe(false);
+  });
+
+  it('a stale disconnect must not release inputs held by the new connection', () => {
+    const { match } = setup({ pace: 'realtime' });
+    const a = join(match, 'a');
+    join(match, 'b');
+    match.engine!.phase = 'playing';
+    const gen1 = match.attach(a, () => {});
+    match.attach(a, () => {});
+    match.input(a.id, 'A', 'down');
+    expect(match.engine!.held[a.seat!]).not.toBeNull();
+    match.disconnect(a, gen1);
+    expect(match.engine!.held[a.seat!]).not.toBeNull();
+  });
+});
+
+describe('abandoned match replay', () => {
+  it('replaying an abandoned real-time match stops at the recorded end tick', async () => {
+    const { Replayer } = await import('../src/engine/replay');
+    const { match } = setup({ pace: 'realtime', overrides: { blip: { speed: 5 }, round: { countdownMs: 0 } } });
+    const a = join(match, 'a');
+    join(match, 'b');
+    for (let i = 0; i < 20; i++) match.tickOnce();
+    match.input(a.id, 'A', 'down');
+    for (let i = 0; i < 15; i++) match.tickOnce();
+    match.input(a.id, 'A', 'up');
+    match.abandon();
+    const lines = match.log.lines;
+    const meta = lines.find((l) => l.k === 'meta') as unknown as { seed: number; config: never };
+    const end = lines.find((l) => l.k === 'end') as unknown as { tick: number; result: string };
+    expect(end.result).toBe('abandoned');
+    const events = lines.filter((l) => 'tick' in l && l.k !== 'chat' && l.k !== 'end') as never[];
+    const rep = new Replayer({ seed: meta.seed, pace: 'realtime', config: meta.config }, events, end.tick);
+    rep.runToEnd();
+    expect(rep.engine.tickCount).toBe(end.tick);
+    expect(rep.events).toEqual(events);
+  });
+});

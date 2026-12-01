@@ -1,12 +1,13 @@
-import { randomInt, randomUUID } from 'node:crypto';
+import { randomBytes, randomInt } from 'node:crypto';
 import { buildConfig, type ConfigOverrides, type GameConfig, type PresetName } from '../shared/config';
 import type { PaceChoice } from '../shared/types';
+import { ApiError } from './errors';
 import { Match, systemClock, type Clock } from './match';
 
 /** No I, L, O, 0, 1: codes get read aloud and typed by hand. */
 export const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
-export type CodeError = 'not_found' | 'expired';
+export type CodeError = 'not_found' | 'expired' | 'consumed';
 
 export interface CreateMatchOptions {
   preset?: PresetName;
@@ -23,12 +24,18 @@ export interface ManagerOptions {
   autoTick?: boolean;
   /** end matches with no activity for this long (ms) */
   idleTimeoutMs?: number;
+  /** cap on lobby + running matches (creation quota) */
+  maxActiveMatches?: number;
+  /** ended matches kept in memory for log/replay access */
+  maxEndedMatches?: number;
+  endedRetentionMs?: number;
 }
 
 /** In-memory match storage with join-code lifecycle (single match per code, 15 min expiry). */
 export class MatchManager {
   private readonly matches = new Map<string, Match>();
   private readonly codes = new Map<string, string>();
+  private readonly spectators = new Map<string, string>();
   private readonly clock: Clock;
   private readonly opts: ManagerOptions;
 
@@ -38,6 +45,11 @@ export class MatchManager {
   }
 
   create(o: CreateMatchOptions = {}): Match {
+    this.evictEnded();
+    const active = [...this.matches.values()].filter((m) => m.status !== 'ended').length;
+    if (active >= (this.opts.maxActiveMatches ?? 200)) {
+      throw new ApiError(429, 'too_many_matches', 'The server is at its match limit. Try again later.');
+    }
     const overrides: ConfigOverrides = { ...(o.overrides ?? {}) };
     const cfg: GameConfig = buildConfig(o.preset ?? 'standard', overrides);
     if (o.chat !== undefined) cfg.chat.enabled = o.chat;
@@ -49,10 +61,11 @@ export class MatchManager {
       clock: this.clock,
       logDir: this.opts.logDir ?? null,
       autoTick: this.opts.autoTick ?? true,
-      id: randomUUID().slice(0, 8),
+      id: randomBytes(12).toString('hex'),
     });
     this.matches.set(match.id, match);
     this.codes.set(match.joinCode, match.id);
+    this.spectators.set(match.spectatorToken, match.id);
     return match;
   }
 
@@ -69,20 +82,56 @@ export class MatchManager {
     return m.createdAt + m.cfg.joinCode.ttlMs;
   }
 
-  /** Resolve a join code to its (single) match. Expired codes stop working but live matches go on. */
+  /**
+   * Resolve a player join code to its (single) match. The code is an invitation for the two
+   * player seats only: it expires after the TTL and is consumed once both seats are claimed.
+   */
   resolveCode(code: string): { ok: true; match: Match } | { ok: false; error: CodeError } {
-    const id = this.codes.get(String(code ?? '').trim().toUpperCase());
+    const key = String(code ?? '').trim().toUpperCase();
+    const id = this.codes.get(key);
     const match = id ? this.matches.get(id) : undefined;
     if (!match) return { ok: false, error: 'not_found' };
     if (this.clock.now() >= this.expiresAt(match)) {
       this.codes.delete(match.joinCode);
-      if (match.status === 'lobby') {
-        this.matches.delete(match.id);
-        match.dispose();
-      }
+      if (match.status === 'lobby') this.remove(match);
       return { ok: false, error: 'expired' };
     }
+    if (match.status !== 'lobby' || match.players.length >= 2) {
+      this.codes.delete(match.joinCode);
+      return { ok: false, error: 'consumed' };
+    }
     return { ok: true, match };
+  }
+
+  /** Spectators use their own capability, never the player code. */
+  resolveSpectator(token: string): Match | null {
+    const id = this.spectators.get(String(token ?? ''));
+    const match = id ? this.matches.get(id) : undefined;
+    return match && match.status !== 'ended' ? match : null;
+  }
+
+  private remove(m: Match): void {
+    this.matches.delete(m.id);
+    this.codes.delete(m.joinCode);
+    this.spectators.delete(m.spectatorToken);
+    m.dispose();
+  }
+
+  /** Retention: drop ended matches past their retention time, then the oldest beyond the cap. */
+  evictEnded(): number {
+    const now = this.clock.now();
+    const ttl = this.opts.endedRetentionMs ?? 60 * 60_000;
+    const cap = this.opts.maxEndedMatches ?? 100;
+    const ended = [...this.matches.values()].filter((m) => m.status === 'ended').sort((a, b) => (a.endedAt ?? 0) - (b.endedAt ?? 0));
+    let n = 0;
+    for (const m of ended) {
+      const remaining = ended.length - n;
+      if (now - (m.endedAt ?? now) >= ttl || remaining > cap) {
+        this.remove(m);
+        n++;
+      }
+    }
+    return n;
   }
 
   get(id: string): Match | undefined {
@@ -93,22 +142,21 @@ export class MatchManager {
     return this.matches.size;
   }
 
-  /** Drop expired codes / unstarted lobbies; end idle running matches. Returns number touched. */
+  /** Drop expired codes / unstarted lobbies; end idle running matches; apply retention. */
   sweep(): number {
     const now = this.clock.now();
     let n = 0;
-    for (const m of this.matches.values()) {
+    for (const m of [...this.matches.values()]) {
       if (now >= this.expiresAt(m)) this.codes.delete(m.joinCode);
       if (m.status === 'lobby' && now >= this.expiresAt(m)) {
-        this.matches.delete(m.id);
-        m.dispose();
+        this.remove(m);
         n++;
       } else if (m.status === 'running' && now - m.lastActivity >= (this.opts.idleTimeoutMs ?? 10 * 60_000)) {
         m.abandon();
         n++;
       }
     }
-    return n;
+    return n + this.evictEnded();
   }
 
   shutdown(): void {

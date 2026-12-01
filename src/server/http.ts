@@ -2,11 +2,12 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import { extname, join, normalize, resolve, sep } from 'node:path';
-import { PRESETS, PRESET_NAMES, buildConfig, isPresetName } from '../shared/config';
-import type { PaceChoice } from '../shared/types';
-import { ApiError, type AgentService } from './agents';
+import { PRESETS, PRESET_NAMES, buildConfig } from '../shared/config';
+import type { AgentService } from './agents';
+import { ApiError } from './errors';
 import type { McpHttpHandler } from './mcp';
 import type { MatchManager } from './matchManager';
+import { createMatchSchema, httpToolSchemas, parseOrThrow, type ToolName } from './schemas';
 
 export interface HttpDeps {
   manager: MatchManager;
@@ -15,6 +16,8 @@ export interface HttpDeps {
   /** static API keys accepted for the agent API and MCP endpoint */
   apiKeys: string[];
   publicDir: string;
+  /** match creations allowed per client address per minute (default 10) */
+  createsPerMinute?: number;
 }
 
 const MIME: Record<string, string> = {
@@ -33,14 +36,22 @@ function digest(s: string): Buffer {
   return createHash('sha256').update(s).digest();
 }
 
-export function isAuthorized(req: IncomingMessage, keys: string[]): boolean {
+/**
+ * Authenticate a request. Returns the caller's principal (a hash of the API key that matched)
+ * or null. Agents are bound to the principal that registered them.
+ */
+export function authenticate(req: IncomingMessage, keys: string[]): string | null {
   const h = req.headers['authorization'];
   const bearer = typeof h === 'string' && h.toLowerCase().startsWith('bearer ') ? h.slice(7).trim() : undefined;
   const x = req.headers['x-api-key'];
   const given = bearer ?? (typeof x === 'string' ? x : '');
-  if (!given) return false;
+  if (!given) return null;
   const g = digest(given);
-  return keys.some((k) => timingSafeEqual(g, digest(k)));
+  for (const k of keys) {
+    const d = digest(k);
+    if (timingSafeEqual(g, d)) return d.toString('hex').slice(0, 32);
+  }
+  return null;
 }
 
 function json(res: ServerResponse, status: number, body: unknown): void {
@@ -67,26 +78,54 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
 
 export function createHttpServer(deps: HttpDeps): Server {
   const { manager, agents, mcp } = deps;
+  const createLog = new Map<string, number[]>();
 
-  const handleAgentCall = async (tool: string, body: Record<string, unknown>, headerAgent: unknown) => {
-    const agentId = body.agent_id ?? headerAgent;
+  const checkCreateQuota = (ip: string): void => {
+    const now = Date.now();
+    const recent = (createLog.get(ip) ?? []).filter((t) => now - t < 60_000);
+    if (recent.length >= (deps.createsPerMinute ?? 10)) throw new ApiError(429, 'rate_limited', 'too many matches created; slow down');
+    recent.push(now);
+    createLog.set(ip, recent);
+    if (createLog.size > 5000) for (const [k, v] of createLog) if (v.every((t) => now - t >= 60_000)) createLog.delete(k);
+  };
+
+  const handleAgentCall = async (
+    tool: ToolName,
+    rawBody: unknown,
+    headerAgent: string | undefined,
+    principal: string,
+    signal: AbortSignal,
+  ): Promise<object> => {
+    const hdr = headerAgent;
     switch (tool) {
-      case 'register_agent':
-        return agents.register(body.display_name as string);
-      case 'join_match':
-        return agents.joinMatch(agentId, body.join_code);
-      case 'observe':
-        return agents.observe(agentId, body.match_id);
-      case 'press':
-        return agents.press(agentId, body.match_id, body.input, body.duration_ms);
-      case 'say':
-        return agents.say(agentId, body.match_id, body.text);
-      case 'wait_for_update':
-        return agents.waitForUpdate(agentId, body.match_id, body.timeout_s);
-      case 'leave_match':
-        return agents.leaveMatch(agentId, body.match_id);
-      default:
-        throw new ApiError(404, 'unknown_tool');
+      case 'register_agent': {
+        const b = parseOrThrow(httpToolSchemas.register_agent, rawBody);
+        return agents.register(b.display_name, principal);
+      }
+      case 'join_match': {
+        const b = parseOrThrow(httpToolSchemas.join_match, rawBody);
+        return agents.joinMatch(b.agent_id ?? hdr, principal, b.join_code);
+      }
+      case 'observe': {
+        const b = parseOrThrow(httpToolSchemas.observe, rawBody);
+        return agents.observe(b.agent_id ?? hdr, principal, b.match_id);
+      }
+      case 'press': {
+        const b = parseOrThrow(httpToolSchemas.press, rawBody);
+        return agents.press(b.agent_id ?? hdr, principal, b.match_id, b.input, b.duration_ms);
+      }
+      case 'say': {
+        const b = parseOrThrow(httpToolSchemas.say, rawBody);
+        return agents.say(b.agent_id ?? hdr, principal, b.match_id, b.text);
+      }
+      case 'wait_for_update': {
+        const b = parseOrThrow(httpToolSchemas.wait_for_update, rawBody);
+        return agents.waitForUpdate(b.agent_id ?? hdr, principal, b.match_id, b.timeout_s, signal);
+      }
+      case 'leave_match': {
+        const b = parseOrThrow(httpToolSchemas.leave_match, rawBody);
+        return agents.leaveMatch(b.agent_id ?? hdr, principal, b.match_id);
+      }
     }
   };
 
@@ -98,9 +137,10 @@ export function createHttpServer(deps: HttpDeps): Server {
     if (path === '/healthz') return json(res, 200, { ok: true });
 
     if (path === '/mcp') {
-      if (!isAuthorized(req, deps.apiKeys)) return json(res, 401, { error: 'unauthorized' });
+      const principal = authenticate(req, deps.apiKeys);
+      if (!principal) return json(res, 401, { error: 'unauthorized' });
       const body = method === 'POST' ? await readBody(req) : undefined;
-      return mcp.handle(req, res, body);
+      return mcp.handle(req, res, body, principal);
     }
 
     if (path === '/api/presets' && method === 'GET') {
@@ -115,17 +155,18 @@ export function createHttpServer(deps: HttpDeps): Server {
     }
 
     if (path === '/api/matches' && method === 'POST') {
-      const body = (await readBody(req)) as { preset?: string; chat?: boolean; pace?: string };
-      if (body.preset !== undefined && !isPresetName(body.preset)) throw new ApiError(400, 'invalid_preset');
-      const pace = (['auto', 'realtime', 'turn'] as const).includes(body.pace as 'auto') ? (body.pace as PaceChoice) : 'auto';
+      const body = parseOrThrow(createMatchSchema, await readBody(req));
+      checkCreateQuota(req.socket.remoteAddress ?? 'unknown');
       const m = manager.create({
-        preset: body.preset as 'easy' | 'standard' | 'hard' | undefined,
-        ...(typeof body.chat === 'boolean' ? { chat: body.chat } : {}),
-        pace,
+        preset: body.preset,
+        ...(body.chat !== undefined ? { chat: body.chat } : {}),
+        pace: body.pace ?? 'auto',
       });
       return json(res, 201, {
         matchId: m.id,
         joinCode: m.joinCode,
+        // Capability for watching (reveals seats and game events). Keep it away from the players.
+        spectatorToken: m.spectatorToken,
         expiresAt: manager.expiresAt(m),
         preset: m.cfg.preset,
         chat: m.cfg.chat.enabled,
@@ -137,6 +178,7 @@ export function createHttpServer(deps: HttpDeps): Server {
       const m = manager.get(logMatch[1] as string);
       if (!m) throw new ApiError(404, 'not_found');
       // The log contains seats and A/B mappings, so it is only released once the match is over.
+      // Participant capabilities (player/agent ids) are never written to it; it uses handles.
       if (m.status !== 'ended') throw new ApiError(403, 'not_ended', 'The log is available when the match has ended.');
       if (url.searchParams.get('format') === 'jsonl') {
         res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8' });
@@ -148,10 +190,21 @@ export function createHttpServer(deps: HttpDeps): Server {
 
     const agentCall = /^\/api\/agent\/(\w+)$/.exec(path);
     if (agentCall && method === 'POST') {
-      if (!isAuthorized(req, deps.apiKeys)) throw new ApiError(401, 'unauthorized');
-      const body = (await readBody(req)) as Record<string, unknown>;
+      const principal = authenticate(req, deps.apiKeys);
+      if (!principal) throw new ApiError(401, 'unauthorized');
+      const tool = agentCall[1] as string;
+      if (!Object.prototype.hasOwnProperty.call(httpToolSchemas, tool)) throw new ApiError(404, 'unknown_tool');
+      const body = await readBody(req);
+      // Cancel long-polls when the client goes away.
+      const ac = new AbortController();
+      res.on('close', () => {
+        if (!res.writableEnded) ac.abort();
+      });
       const hdr = req.headers['x-agent-id'];
-      const out = (await handleAgentCall(agentCall[1] as string, body, typeof hdr === 'string' ? hdr : undefined)) as { accepted?: boolean; reason?: string };
+      const out = (await handleAgentCall(tool as ToolName, body, typeof hdr === 'string' ? hdr : undefined, principal, ac.signal)) as {
+        reason?: string;
+      };
+      if (ac.signal.aborted) return;
       return json(res, out.reason === 'rate_limited' ? 429 : 200, out);
     }
 
@@ -170,7 +223,12 @@ export function createHttpServer(deps: HttpDeps): Server {
 }
 
 async function serveStatic(path: string, res: ServerResponse, root: string, headOnly: boolean): Promise<void> {
-  let rel = decodeURIComponent(path);
+  let rel: string;
+  try {
+    rel = decodeURIComponent(path);
+  } catch {
+    throw new ApiError(400, 'bad_path');
+  }
   if (rel.endsWith('/')) rel += 'index.html';
   const base = resolve(root);
   const file = resolve(join(base, normalize(rel)));
