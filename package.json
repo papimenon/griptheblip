@@ -1,0 +1,37 @@
+{
+  "name": "griptheblip",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Grip the Blip - a cooperative two-seat game for humans and agents",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "npm run build:client && tsx watch src/server/index.ts --dev",
+    "start": "node dist/server.js",
+    "build": "npm run build:server && npm run build:client",
+    "build:server": "node scripts/build.mjs server",
+    "build:client": "node scripts/build.mjs client",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "bot": "tsx scripts/bot-agent.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "ws": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.11",
+    "@types/ws": "^8.18.2",
+    "esbuild": "^0.28.2",
+    "eslint": "^10.16.0",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,498 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import WebSocket from 'ws';
+import { startApp, type App } from '../src/server/app';
+import type { ServerMsg } from '../src/shared/types';
+import { createMatch } from '../scripts/bot-agent';
+
+const KEY_A = 'key-alpha';
+const KEY_B = 'key-bravo';
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+let app: App;
+beforeAll(async () => {
+  app = await startApp({
+    port: 0,
+    apiKeys: [KEY_A, KEY_B],
+    publicDir: join(tmpdir(), 'gtb-none'),
+    logDir: mkdtempSync(join(tmpdir(), 'gtb-h-')),
+    maxPollsPerAgent: 2,
+    maxPollsGlobal: 3,
+    createsPerMinute: 1000,
+  });
+});
+afterAll(async () => {
+  await app.close();
+});
+
+const post = (path: string, body: unknown, key: string | null = KEY_A, extra: Record<string, string> = {}) =>
+  fetch(app.url + path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...(key ? { authorization: `Bearer ${key}` } : {}), ...extra },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  });
+const call = (tool: string, body: unknown, key: string | null = KEY_A) => post(`/api/agent/${tool}`, body, key);
+const reg = async (name: string, key = KEY_A) => ((await (await call('register_agent', { display_name: name }, key)).json()) as any).agent_id as string;
+
+async function ready(matchKinds: ('A' | 'B')[] = ['A', 'B']) {
+  const m = await createMatch(app.url, 'standard', { pace: 'turn' });
+  const ids = [await reg('P1'), await reg('P2')];
+  for (const [i, id] of ids.entries()) expect((await call('join_match', { agent_id: id, join_code: m.joinCode })).status, String(matchKinds[i])).toBe(200);
+  // burn the countdown (game time in turn-paced matches)
+  for (let i = 0; i < 8; i++) {
+    const o = (await (await call('observe', { agent_id: ids[0], match_id: m.matchId })).json()) as any;
+    if (o.status === 'playing') break;
+    await call('press', { agent_id: ids[1], match_id: m.matchId, input: 'A', duration_ms: 1000 });
+    await sleep(210);
+  }
+  return { m, a: ids[0] as string, b: ids[1] as string };
+}
+
+describe('malformed input never crashes the server (WebSocket)', () => {
+  it('rejects bad payloads with an error message and keeps serving', async () => {
+    const ws = new WebSocket(app.url.replace('http', 'ws') + '/ws');
+    const msgs: ServerMsg[] = [];
+    ws.on('message', (d) => msgs.push(JSON.parse(d.toString())));
+    await new Promise((r) => ws.once('open', r));
+    const payloads = [
+      'null', '[]', '1', '"join"', '{}', '{"t":"nope"}', 'not json at all', '{"t":"join"}', '{"t":"join","code":123}',
+      '{"t":"join","code":{"a":1}}', '{"t":"join","code":"ABCD","name":{}}', '{"t":"spectate","token":null}',
+      '{"t":"rejoin","matchId":[],"playerId":{}}', '{"t":"input","input":"Z","state":"down"}',
+      '{"t":"press","input":"A","duration_ms":"100"}', '{"t":"press","input":"A","duration_ms":1e9}',
+      '{"t":"chat","text":{"x":1}}', '{"t":"chat","text":null}', '{"t":"leave"}', '{"t":"input","input":"A","state":"down"}',
+    ];
+    for (const p of payloads) ws.send(p);
+    await sleep(300);
+    expect(ws.readyState).toBe(WebSocket.OPEN);
+    expect(msgs.filter((m) => m.t === 'error').length).toBeGreaterThanOrEqual(payloads.length - 3);
+    expect(msgs.every((m) => m.t === 'error')).toBe(true);
+    // oversized frame closes only that socket
+    ws.send('x'.repeat(10_000));
+    await sleep(200);
+    expect((await fetch(app.url + '/healthz')).status).toBe(200);
+    ws.close();
+    // a fresh client can still play
+    const m = await createMatch(app.url);
+    const ws2 = new WebSocket(app.url.replace('http', 'ws') + '/ws');
+    const got: ServerMsg[] = [];
+    ws2.on('message', (d) => got.push(JSON.parse(d.toString())));
+    await new Promise((r) => ws2.once('open', r));
+    ws2.send(JSON.stringify({ t: 'join', code: m.joinCode, name: 'ok' }));
+    await sleep(200);
+    expect(got.find((x) => x.t === 'joined')).toBeTruthy();
+    ws2.close();
+  });
+});
+
+describe('malformed input never 500s (HTTP)', () => {
+  it('agent endpoints return 4xx for null / wrong-typed bodies', async () => {
+    const id = await reg('X');
+    const bodies: unknown[] = ['null', '[]', '"str"', '42', '{}', '{"match_id":5}', '{"match_id":null}', '{"agent_id":{}}', '{not json'];
+    for (const tool of ['register_agent', 'join_match', 'observe', 'press', 'say', 'wait_for_update', 'leave_match']) {
+      for (const b of bodies) {
+        const r = await call(tool, b);
+        expect(r.status, `${tool} ${String(b)}`).toBeGreaterThanOrEqual(400);
+        expect(r.status, `${tool} ${String(b)}`).toBeLessThan(500);
+      }
+    }
+    // strict ints for duration_ms
+    const { m, a } = await ready();
+    for (const d of [100.5, '100', null, 49, 1001, -5, 1e9]) {
+      const r = await call('press', { agent_id: a, match_id: m.matchId, input: 'A', duration_ms: d });
+      expect(r.status, String(d)).toBe(400);
+    }
+    expect((await call('say', { agent_id: id, match_id: 'x', text: { a: 1 } })).status).toBe(400);
+    expect((await call('wait_for_update', { agent_id: a, match_id: m.matchId, timeout_s: 'soon' })).status).toBe(400);
+    expect((await call('wait_for_update', { agent_id: a, match_id: m.matchId, timeout_s: 31 })).status).toBe(400);
+  });
+
+  it('create-match and static paths return 4xx for bad input', async () => {
+    for (const b of ['null', '[]', '"x"', '{"preset":null}', '{"preset":"nope"}', '{"chat":"yes"}', '{"pace":3}', '{bad']) {
+      const r = await post('/api/matches', b, null);
+      expect(r.status, b).toBe(400);
+    }
+    expect((await post('/api/matches', {}, null)).status).toBe(201);
+    expect((await fetch(app.url + '/%E0%A4%A')).status).toBe(400);
+    expect((await fetch(app.url + '/api/agent/__proto__', { method: 'POST', headers: { authorization: `Bearer ${KEY_A}` }, body: '{}' })).status).toBe(404);
+    expect((await post('/api/agent/toString', {}, KEY_A)).status).toBe(404);
+  });
+});
+
+describe('agents are bound to the API key that registered them', () => {
+  it('another key cannot use, join as, or observe as someone else\'s agent', async () => {
+    const m = await createMatch(app.url, 'standard', { pace: 'turn' });
+    const a = await reg('Owner', KEY_A);
+    expect((await call('join_match', { agent_id: a, join_code: m.joinCode }, KEY_B)).status).toBe(401); // impersonation
+    expect((await call('join_match', { agent_id: a, join_code: m.joinCode }, KEY_A)).status).toBe(200);
+    for (const tool of ['observe', 'leave_match']) {
+      expect((await call(tool, { agent_id: a, match_id: m.matchId }, KEY_B)).status, tool).toBe(401);
+    }
+    expect((await call('press', { agent_id: a, match_id: m.matchId, input: 'A', duration_ms: 100 }, KEY_B)).status).toBe(401);
+    expect((await call('wait_for_update', { agent_id: a, match_id: m.matchId, timeout_s: 0 }, KEY_B)).status).toBe(401);
+    // via header too
+    const hdr = await post('/api/agent/observe', { match_id: m.matchId }, KEY_B, { 'x-agent-id': a });
+    expect(hdr.status).toBe(401);
+    // the owner is unaffected
+    expect((await call('observe', { agent_id: a, match_id: m.matchId }, KEY_A)).status).toBe(200);
+  });
+
+  it('an MCP session belongs to the key that opened it', async () => {
+    const mk = (key: string) =>
+      new StreamableHTTPClientTransport(new URL(app.url + '/mcp'), { requestInit: { headers: { authorization: `Bearer ${key}` } } });
+    const c = new Client({ name: 't', version: '1' });
+    const t = mk(KEY_A);
+    await c.connect(t);
+    const sid = t.sessionId as string;
+    expect(sid).toBeTruthy();
+    // replay the session id with a different key
+    const res = await fetch(app.url + '/mcp', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${KEY_B}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-session-id': sid },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    expect(res.status).toBe(403);
+    await c.close();
+  });
+});
+
+describe('invitations', () => {
+  it('the player code is consumed once both seats are claimed (HTTP agents)', async () => {
+    const m = await createMatch(app.url);
+    const [a, b, c] = [await reg('a'), await reg('b'), await reg('c')];
+    expect((await call('join_match', { agent_id: a, join_code: m.joinCode })).status).toBe(200);
+    expect((await call('join_match', { agent_id: b, join_code: m.joinCode })).status).toBe(200);
+    const third = await call('join_match', { agent_id: c, join_code: m.joinCode });
+    expect(third.status).toBe(409);
+    expect(((await third.json()) as any).error).toBe('consumed');
+  });
+});
+
+describe('long-poll limits', () => {
+  it('caps outstanding polls per agent, frees the slot when the client disconnects, and caps globally', async () => {
+    const { m, a, b } = await ready();
+    const poll = (id: string, ac?: AbortController, t = 10) =>
+      fetch(app.url + '/api/agent/wait_for_update', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${KEY_A}` },
+        body: JSON.stringify({ agent_id: id, match_id: m.matchId, timeout_s: t }),
+        signal: ac?.signal,
+      });
+    const swallow = (p: Promise<Response>) => p.catch(() => null);
+    // drain pending updates first so the polls actually wait
+    await call('wait_for_update', { agent_id: a, match_id: m.matchId, timeout_s: 0 });
+    await call('wait_for_update', { agent_id: b, match_id: m.matchId, timeout_s: 0 });
+
+    const ac1 = new AbortController();
+    const ac2 = new AbortController();
+    const p1 = swallow(poll(a, ac1));
+    const p2 = swallow(poll(a, ac2));
+    await sleep(150);
+    expect(app.agents.activePolls).toBe(2);
+    const third = await call('wait_for_update', { agent_id: a, match_id: m.matchId, timeout_s: 1 });
+    expect(third.status).toBe(429);
+    expect(((await third.json()) as any).error).toBe('too_many_polls');
+
+    // global cap (3): one more from the other agent is fine, a fourth is refused
+    const ac3 = new AbortController();
+    const p3 = swallow(poll(b, ac3));
+    await sleep(100);
+    expect(app.agents.activePolls).toBe(3);
+    const ac4 = new AbortController();
+    const p4 = swallow(poll(b, ac4));
+    await sleep(100);
+    expect(app.agents.activePolls).toBe(3); // refused (the global cap), nothing was added
+    ac4.abort();
+    await p4;
+
+    // disconnecting cancels the waiters and frees the slots
+    ac1.abort();
+    ac2.abort();
+    ac3.abort();
+    await Promise.all([p1, p2, p3]);
+    await sleep(150);
+    expect(app.agents.activePolls).toBe(0);
+    const again = await call('wait_for_update', { agent_id: a, match_id: m.matchId, timeout_s: 0 });
+    expect(again.status).toBe(200);
+  });
+
+  it('an aborted poll does not swallow updates meant for the agent', async () => {
+    const { m, a, b } = await ready();
+    await call('wait_for_update', { agent_id: a, match_id: m.matchId, timeout_s: 0 });
+    const ac = new AbortController();
+    const aborted = fetch(app.url + '/api/agent/wait_for_update', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${KEY_A}` },
+      body: JSON.stringify({ agent_id: a, match_id: m.matchId, timeout_s: 10 }),
+      signal: ac.signal,
+    }).catch(() => null);
+    await sleep(100);
+    ac.abort();
+    await aborted;
+    await sleep(100);
+    // partner acts after the dead poll went away
+    await call('press', { agent_id: b, match_id: m.matchId, input: 'A', duration_ms: 100 });
+    const w = (await (await call('wait_for_update', { agent_id: a, match_id: m.matchId, timeout_s: 1 })).json()) as any;
+    expect(w.update).toBe('partner_moved');
+  });
+});
+
+describe('MCP long-poll', () => {
+  it('shares the same caps (per agent)', async () => {
+    const m = await createMatch(app.url, 'standard', { pace: 'turn' });
+    const client = new Client({ name: 't', version: '1' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(app.url + '/mcp'), { requestInit: { headers: { authorization: `Bearer ${KEY_A}` } } }));
+    const t = async (name: string, args: Record<string, unknown>, signal?: AbortSignal) => {
+      const r = await client.callTool({ name, arguments: args }, undefined, signal ? { signal } : undefined);
+      return JSON.parse((r.content as any)[0].text) as any;
+    };
+    await t('register_agent', { display_name: 'mcp' });
+    const partner = await reg('partner');
+    await t('join_match', { join_code: m.joinCode });
+    await call('join_match', { agent_id: partner, join_code: m.joinCode });
+    await t('wait_for_update', { match_id: m.matchId, timeout_s: 0 });
+    const acs = [new AbortController(), new AbortController()];
+    const polls = acs.map((ac) => t('wait_for_update', { match_id: m.matchId, timeout_s: 10 }, ac.signal).catch(() => null));
+    await sleep(200);
+    const refused = await t('wait_for_update', { match_id: m.matchId, timeout_s: 1 });
+    expect(refused.error).toBe('too_many_polls');
+    acs.forEach((ac) => ac.abort());
+    await Promise.all(polls);
+    await client.close();
+  });
+});
+
+describe('MCP long-poll: HTTP disconnect cancels the waiter', () => {
+  it('frees the quota and keeps pending updates when the client drops the connection', async () => {
+    const m = await createMatch(app.url, 'standard', { pace: 'turn' });
+    const client = new Client({ name: 't', version: '1' });
+    const transport = new StreamableHTTPClientTransport(new URL(app.url + '/mcp'), { requestInit: { headers: { authorization: `Bearer ${KEY_A}` } } });
+    await client.connect(transport);
+    const sid = transport.sessionId as string;
+    const t = async (name: string, args: Record<string, unknown>) => JSON.parse(((await client.callTool({ name, arguments: args })).content as any)[0].text) as any;
+    await t('register_agent', { display_name: 'mcp-drop' });
+    const partner = await reg('partner-drop');
+    await t('join_match', { join_code: m.joinCode });
+    await call('join_match', { agent_id: partner, join_code: m.joinCode });
+    await t('wait_for_update', { match_id: m.matchId, timeout_s: 0 });
+    const base = app.agents.activePolls;
+
+    // A raw request, dropped at the HTTP level: no MCP cancellation notification is ever sent.
+    const rawPoll = (ac: AbortController, id: number) =>
+      fetch(app.url + '/mcp', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${KEY_A}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-session-id': sid },
+        body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'wait_for_update', arguments: { match_id: m.matchId, timeout_s: 20 } } }),
+        signal: ac.signal,
+      }).catch(() => null);
+    const ac1 = new AbortController();
+    const ac2 = new AbortController();
+    const p1 = rawPoll(ac1, 101);
+    const p2 = rawPoll(ac2, 102);
+    for (let i = 0; i < 50 && app.agents.activePolls < base + 2; i++) await sleep(20);
+    expect(app.agents.activePolls).toBe(base + 2);
+
+    ac1.abort(); // only the first request goes away
+    await p1;
+    for (let i = 0; i < 50 && app.agents.activePolls > base + 1; i++) await sleep(20);
+    expect(app.agents.activePolls).toBe(base + 1); // its slot was released; the other poll is untouched
+
+    ac2.abort();
+    await p2;
+    for (let i = 0; i < 50 && app.agents.activePolls > base; i++) await sleep(20);
+    expect(app.agents.activePolls).toBe(base);
+
+    // updates that arrived while nobody was (really) waiting are not lost
+    await call('say', { agent_id: partner, match_id: m.matchId, text: 'anyone there?' });
+    const w = await t('wait_for_update', { match_id: m.matchId, timeout_s: 1 });
+    expect(w.update).toBe('partner_spoke');
+    await client.close();
+  });
+});
+
+describe('stale sockets (reconnect race)', () => {
+  it('takeover releases a key still held on the superseded connection', async () => {
+    const mt = app.manager.create({ pace: 'realtime', overrides: { round: { countdownMs: 0 }, blip: { speed: 0 } } });
+    const open = async () => {
+      const ws = new WebSocket(app.url.replace('http', 'ws') + '/ws');
+      const msgs: ServerMsg[] = [];
+      ws.on('message', (d) => msgs.push(JSON.parse(d.toString())));
+      await new Promise((r) => ws.once('open', r));
+      return { ws, msgs };
+    };
+    const until = async (fn: () => boolean) => {
+      for (let i = 0; i < 100 && !fn(); i++) await sleep(20);
+      expect(fn()).toBe(true);
+    };
+    const s1 = await open();
+    s1.ws.send(JSON.stringify({ t: 'join', code: mt.joinCode, name: 'Ann' }));
+    const s0 = await open();
+    s0.ws.send(JSON.stringify({ t: 'join', code: mt.joinCode, name: 'Bea' }));
+    await until(() => s1.msgs.some((x) => x.t === 'joined') && s0.msgs.some((x) => x.t === 'joined'));
+    const joined = s1.msgs.find((x) => x.t === 'joined') as Extract<ServerMsg, { t: 'joined' }>;
+    const p = mt.getParticipant(joined.playerId)!;
+    const eng = mt.engine!;
+    await until(() => eng.phase === 'playing');
+    s1.ws.send(JSON.stringify({ t: 'input', input: 'A', state: 'down' }));
+    await until(() => eng.held[p.seat!] !== null);
+
+    const s2 = await open();
+    s2.ws.send(JSON.stringify({ t: 'rejoin', matchId: mt.id, playerId: joined.playerId }));
+    await until(() => s2.msgs.some((x) => x.t === 'joined'));
+    await until(() => eng.held[p.seat!] === null); // the old key-down did not survive the takeover
+    const axis = p.seat === 'X' ? 'x' : 'y';
+    const pos = eng.square[axis];
+    await sleep(300);
+    expect(eng.square[axis]).toBe(pos); // the square stopped moving
+    await until(() => eng.holder === null); // floor released after its 300 ms linger
+    s0.ws.close();
+    s2.ws.close();
+  });
+
+  it('a newer connection takes over; the superseded socket cannot control or disconnect it', async () => {
+    const m = await createMatch(app.url, 'standard', { pace: 'realtime' });
+    const open = async () => {
+      const ws = new WebSocket(app.url.replace('http', 'ws') + '/ws');
+      const msgs: ServerMsg[] = [];
+      let closeCode = 0;
+      ws.on('message', (d) => msgs.push(JSON.parse(d.toString())));
+      ws.on('close', (code) => (closeCode = code));
+      await new Promise((r) => ws.once('open', r));
+      return { ws, msgs, closed: () => closeCode };
+    };
+    const wait = async (fn: () => boolean) => {
+      for (let i = 0; i < 100 && !fn(); i++) await sleep(20);
+      expect(fn()).toBe(true);
+    };
+    const s1 = await open();
+    s1.ws.send(JSON.stringify({ t: 'join', code: m.joinCode, name: 'Ann' }));
+    await wait(() => s1.msgs.some((x) => x.t === 'joined'));
+    const joined = s1.msgs.find((x) => x.t === 'joined') as Extract<ServerMsg, { t: 'joined' }>;
+    const other = await open();
+    other.ws.send(JSON.stringify({ t: 'join', code: m.joinCode, name: 'Bea' }));
+    await wait(() => other.msgs.some((x) => x.t === 'joined'));
+
+    // Ann reconnects on a second socket (e.g. page reload) while the first is still open
+    const s2 = await open();
+    s2.ws.send(JSON.stringify({ t: 'rejoin', matchId: joined.matchId, playerId: joined.playerId }));
+    await wait(() => s2.msgs.some((x) => x.t === 'joined'));
+    await wait(() => s1.closed() === 4000); // old socket was closed by the server
+
+    // the stale socket's close handler must not have disconnected the new connection
+    const match = app.manager.get(joined.matchId)!;
+    const p = match.getParticipant(joined.playerId)!;
+    expect(p.connected).toBe(true);
+    expect(p.send).not.toBeNull();
+    const before = s2.msgs.length;
+    await sleep(250);
+    expect(s2.msgs.length).toBeGreaterThan(before); // still receiving state ticks
+    // and the new socket still controls the participant (chat reaches the partner)
+    s2.ws.send(JSON.stringify({ t: 'chat', text: 'still here' }));
+    await wait(() => other.msgs.some((x) => x.t === 'chat'));
+    s2.ws.close();
+    other.ws.close();
+  });
+});
+
+describe('creation quota', () => {
+  it('rate-limits match creation per client', async () => {
+    const small = await startApp({ port: 0, apiKeys: [KEY_A], publicDir: join(tmpdir(), 'gtb-none'), createsPerMinute: 3, maxActiveMatches: 100 });
+    try {
+      const codes: number[] = [];
+      for (let i = 0; i < 5; i++) codes.push((await fetch(small.url + '/api/matches', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status);
+      expect(codes).toEqual([201, 201, 201, 429, 429]);
+    } finally {
+      await small.close();
+    }
+  });
+
+  it('caps active matches server-wide', async () => {
+    const small = await startApp({ port: 0, apiKeys: [KEY_A], publicDir: join(tmpdir(), 'gtb-none'), createsPerMinute: 100, maxActiveMatches: 2 });
+    try {
+      const st: number[] = [];
+      for (let i = 0; i < 3; i++) st.push((await fetch(small.url + '/api/matches', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status);
+      expect(st).toEqual([201, 201, 429]);
+    } finally {
+      await small.close();
+    }
+  });
+});
+
+describe('host as spectator only', () => {
+  it('the host watches via the spectator token before anyone plays and takes no seat', async () => {
+    const m = await createMatch(app.url, 'standard', { pace: 'realtime' });
+    const open = async () => {
+      const ws = new WebSocket(app.url.replace('http', 'ws') + '/ws');
+      const msgs: ServerMsg[] = [];
+      ws.on('message', (d) => msgs.push(JSON.parse(d.toString())));
+      await new Promise((r) => ws.once('open', r));
+      return { ws, msgs };
+    };
+    const until = async (fn: () => boolean) => {
+      for (let i = 0; i < 100 && !fn(); i++) await sleep(20);
+      expect(fn()).toBe(true);
+    };
+    const host = await open();
+    host.ws.send(JSON.stringify({ t: 'spectate', token: m.spectatorToken, name: 'Host' }));
+    await until(() => host.msgs.some((x) => x.t === 'joined'));
+    expect(host.msgs.find((x) => x.t === 'joined')).toMatchObject({ role: 'spectator', message: '' });
+    expect(host.msgs.find((x) => x.t === 'lobby')).toMatchObject({ players: 0 });
+    expect(host.msgs.some((x) => x.t === 'state' || x.t === 'sstate')).toBe(false); // nothing to show yet
+
+    const p1 = await open();
+    const p2 = await open();
+    p1.ws.send(JSON.stringify({ t: 'join', code: m.joinCode, name: 'One' }));
+    await until(() => host.msgs.some((x) => x.t === 'lobby' && x.players === 1));
+    p2.ws.send(JSON.stringify({ t: 'join', code: m.joinCode, name: 'Two' }));
+    await until(() => p1.msgs.some((x) => x.t === 'state') && p2.msgs.some((x) => x.t === 'state'));
+    await until(() => host.msgs.some((x) => x.t === 'sstate'));
+    // the host never got a seat: both seats belong to the two players, and the code is now spent
+    const match = app.manager.get(m.matchId)!;
+    expect(match.players.map((p) => p.name).sort()).toEqual(['One', 'Two']);
+    expect(match.participants.size).toBe(3);
+    const p3 = await open();
+    p3.ws.send(JSON.stringify({ t: 'join', code: m.joinCode, name: 'Three' }));
+    await until(() => p3.msgs.some((x) => x.t === 'error'));
+    expect(p3.msgs.find((x) => x.t === 'error')).toMatchObject({ error: 'consumed' });
+    // players never receive spectator-only data
+    expect(p1.msgs.some((x) => x.t === 'sstate' || x.t === 'marker')).toBe(false);
+    for (const c of [host, p1, p2, p3]) c.ws.close();
+  });
+});
+
+describe('closing the tab before the match starts', () => {
+  it('frees the seat after the grace period so the join code works again (WebSocket)', async () => {
+    const small = await startApp({ port: 0, apiKeys: [KEY_A], publicDir: join(tmpdir(), 'gtb-none'), lobbyGraceMs: 150 });
+    try {
+      const m = await (await fetch(small.url + '/api/matches', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).json() as any;
+      const open = async () => {
+        const ws = new WebSocket(small.url.replace('http', 'ws') + '/ws');
+        const msgs: ServerMsg[] = [];
+        ws.on('message', (d) => msgs.push(JSON.parse(d.toString())));
+        await new Promise((r) => ws.once('open', r));
+        return { ws, msgs };
+      };
+      const until = async (fn: () => boolean) => {
+        for (let i = 0; i < 100 && !fn(); i++) await sleep(20);
+        expect(fn()).toBe(true);
+      };
+      const a = await open();
+      a.ws.send(JSON.stringify({ t: 'join', code: m.joinCode, name: 'Ann' }));
+      await until(() => a.msgs.some((x) => x.t === 'joined'));
+      const b = await open();
+      a.ws.close(); // tab closed while waiting for a partner
+      await until(() => small.manager.get(m.matchId)!.players.length === 0);
+      b.ws.send(JSON.stringify({ t: 'join', code: m.joinCode, name: 'Bea' }));
+      await until(() => b.msgs.some((x) => x.t === 'joined'));
+      expect(b.msgs.some((x) => x.t === 'error')).toBe(false);
+      expect(small.manager.get(m.matchId)!.players.map((p) => p.name)).toEqual(['Bea']);
+      b.ws.close();
+    } finally {
+      await small.close();
+    }
+  });
+});
