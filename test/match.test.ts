@@ -295,6 +295,32 @@ describe('connection generations (stale sockets)', () => {
     expect(a.connected).toBe(false);
   });
 
+  it('takeover releases inputs the previous connection was holding', () => {
+    const { match } = setup({ pace: 'realtime' });
+    const a = join(match, 'a');
+    join(match, 'b');
+    match.engine!.phase = 'playing';
+    const eng = match.engine!;
+    eng.square = { x: 50, y: 50 };
+    const gen1 = match.attach(a, () => {});
+    expect(match.input(a.id, 'A', 'down')?.accepted).toBe(true); // key held on the old connection
+    match.tickOnce();
+    const moved = eng.square[a.seat === 'X' ? 'x' : 'y'];
+    expect(moved).not.toBe(50);
+    // the page reloads: a new connection takes over; the old close event will be ignored
+    match.attach(a, () => {});
+    expect(eng.held[a.seat!]).toBeNull();
+    match.disconnect(a, gen1); // stale close: ignored
+    for (let i = 0; i < 5; i++) match.tickOnce();
+    expect(eng.square[a.seat === 'X' ? 'x' : 'y']).toBe(moved + 0); // no further movement
+    // and the floor is released 300 ms later instead of being held forever
+    for (let i = 0; i < 12; i++) match.tickOnce();
+    expect(eng.holder).toBeNull();
+    // the new connection can press again
+    for (let i = 0; i < 6; i++) match.tickOnce();
+    expect(match.input(a.id, 'B', 'down')?.accepted).toBe(true);
+  });
+
   it('a stale disconnect must not release inputs held by the new connection', () => {
     const { match } = setup({ pace: 'realtime' });
     const a = join(match, 'a');

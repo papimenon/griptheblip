@@ -29,6 +29,8 @@ export interface ManagerOptions {
   /** ended matches kept in memory for log/replay access */
   maxEndedMatches?: number;
   endedRetentionMs?: number;
+  /** override join-code generation (tests) */
+  codeGenerator?: (length: number) => string;
 }
 
 /** In-memory match storage with join-code lifecycle (single match per code, 15 min expiry). */
@@ -72,7 +74,8 @@ export class MatchManager {
   private newCode(length: number): string {
     for (let i = 0; i < 1000; i++) {
       let c = '';
-      for (let j = 0; j < length; j++) c += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
+      if (this.opts.codeGenerator) c = this.opts.codeGenerator(length);
+      else for (let j = 0; j < length; j++) c += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
       if (!this.codes.has(c)) return c;
     }
     throw new Error('could not allocate a join code');
@@ -92,15 +95,23 @@ export class MatchManager {
     const match = id ? this.matches.get(id) : undefined;
     if (!match) return { ok: false, error: 'not_found' };
     if (this.clock.now() >= this.expiresAt(match)) {
-      this.codes.delete(match.joinCode);
+      this.releaseCode(match);
       if (match.status === 'lobby') this.remove(match);
       return { ok: false, error: 'expired' };
     }
     if (match.status !== 'lobby' || match.players.length >= 2) {
-      this.codes.delete(match.joinCode);
+      this.releaseCode(match);
       return { ok: false, error: 'consumed' };
     }
     return { ok: true, match };
+  }
+
+  /**
+   * Drop a match's join code, but only if the code still belongs to it: once a code is consumed or
+   * expired it can be re-issued to a newer match, which cleanup of the old one must not unregister.
+   */
+  private releaseCode(m: Match): void {
+    if (this.codes.get(m.joinCode) === m.id) this.codes.delete(m.joinCode);
   }
 
   /** Spectators use their own capability, never the player code. */
@@ -112,8 +123,8 @@ export class MatchManager {
 
   private remove(m: Match): void {
     this.matches.delete(m.id);
-    this.codes.delete(m.joinCode);
-    this.spectators.delete(m.spectatorToken);
+    this.releaseCode(m);
+    if (this.spectators.get(m.spectatorToken) === m.id) this.spectators.delete(m.spectatorToken);
     m.dispose();
   }
 
@@ -147,7 +158,7 @@ export class MatchManager {
     const now = this.clock.now();
     let n = 0;
     for (const m of [...this.matches.values()]) {
-      if (now >= this.expiresAt(m)) this.codes.delete(m.joinCode);
+      if (now >= this.expiresAt(m)) this.releaseCode(m);
       if (m.status === 'lobby' && now >= this.expiresAt(m)) {
         this.remove(m);
         n++;

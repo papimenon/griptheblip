@@ -160,3 +160,58 @@ describe('quota and retention', () => {
     expect(mgr.get(m.id)).toBeUndefined();
   });
 });
+
+describe('join code ownership', () => {
+  const sameCode = () => {
+    const clock = new FakeClock();
+    // always hands out AAAA: only possible once the previous holder of AAAA released it
+    const mgr = new MatchManager({ clock, autoTick: false, maxActiveMatches: 1000, endedRetentionMs: 0, codeGenerator: () => 'AAAA' });
+    return { clock, mgr };
+  };
+  const fill = (m: ReturnType<MatchManager['create']>) => {
+    m.addParticipant({ name: 'a', kind: 'human', role: 'player' });
+    m.addParticipant({ name: 'b', kind: 'human', role: 'player' });
+  };
+
+  it('cleaning up an old match does not unregister a code that was re-issued to a newer match', () => {
+    const { mgr } = sameCode();
+    const a = mgr.create();
+    expect(a.joinCode).toBe('AAAA');
+    fill(a); // both seats claimed...
+    expect(mgr.resolveCode('AAAA')).toEqual({ ok: false, error: 'consumed' }); // ...code consumed and released
+    const b = mgr.create(); // the same code is issued again, to a different match
+    expect(b.joinCode).toBe('AAAA');
+    expect(mgr.resolveCode('AAAA')).toMatchObject({ ok: true, match: { id: b.id } });
+    // now the old match ends and is evicted: this used to delete B's code
+    a.abandon();
+    expect(mgr.evictEnded()).toBe(1); // A really is removed
+    expect(mgr.get(a.id)).toBeUndefined();
+    const r = mgr.resolveCode('AAAA');
+    expect(r.ok && r.match.id).toBe(b.id);
+  });
+
+  it('expiry/sweep of an old match leaves a re-issued code alone', () => {
+    const { mgr, clock } = sameCode();
+    const a = mgr.create();
+    fill(a);
+    mgr.resolveCode('AAAA'); // consumed -> released
+    clock.advance(10 * 60_000);
+    const b = mgr.create(); // created later, so its code outlives A's TTL
+    expect(b.joinCode).toBe('AAAA');
+    clock.advance(6 * 60_000); // A is past its 15 min TTL, B is not
+    mgr.sweep(); // A's expiry branch runs
+    const r = mgr.resolveCode('AAAA');
+    expect(r.ok && r.match.id).toBe(b.id);
+  });
+
+  it('a code released by a removed lobby can be re-issued and still resolves', () => {
+    const { mgr, clock } = sameCode();
+    const a = mgr.create();
+    clock.advance(16 * 60_000);
+    expect(mgr.resolveCode('AAAA')).toEqual({ ok: false, error: 'expired' });
+    const b = mgr.create();
+    const r = mgr.resolveCode('AAAA');
+    expect(r.ok && r.match.id).toBe(b.id);
+    expect(mgr.get(a.id)).toBeUndefined();
+  });
+});

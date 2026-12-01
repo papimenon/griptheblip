@@ -266,7 +266,93 @@ describe('MCP long-poll', () => {
   });
 });
 
+describe('MCP long-poll: HTTP disconnect cancels the waiter', () => {
+  it('frees the quota and keeps pending updates when the client drops the connection', async () => {
+    const m = await createMatch(app.url, 'standard', { pace: 'turn' });
+    const client = new Client({ name: 't', version: '1' });
+    const transport = new StreamableHTTPClientTransport(new URL(app.url + '/mcp'), { requestInit: { headers: { authorization: `Bearer ${KEY_A}` } } });
+    await client.connect(transport);
+    const sid = transport.sessionId as string;
+    const t = async (name: string, args: Record<string, unknown>) => JSON.parse(((await client.callTool({ name, arguments: args })).content as any)[0].text) as any;
+    await t('register_agent', { display_name: 'mcp-drop' });
+    const partner = await reg('partner-drop');
+    await t('join_match', { join_code: m.joinCode });
+    await call('join_match', { agent_id: partner, join_code: m.joinCode });
+    await t('wait_for_update', { match_id: m.matchId, timeout_s: 0 });
+    const base = app.agents.activePolls;
+
+    // A raw request, dropped at the HTTP level: no MCP cancellation notification is ever sent.
+    const rawPoll = (ac: AbortController, id: number) =>
+      fetch(app.url + '/mcp', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${KEY_A}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-session-id': sid },
+        body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'wait_for_update', arguments: { match_id: m.matchId, timeout_s: 20 } } }),
+        signal: ac.signal,
+      }).catch(() => null);
+    const ac1 = new AbortController();
+    const ac2 = new AbortController();
+    const p1 = rawPoll(ac1, 101);
+    const p2 = rawPoll(ac2, 102);
+    for (let i = 0; i < 50 && app.agents.activePolls < base + 2; i++) await sleep(20);
+    expect(app.agents.activePolls).toBe(base + 2);
+
+    ac1.abort(); // only the first request goes away
+    await p1;
+    for (let i = 0; i < 50 && app.agents.activePolls > base + 1; i++) await sleep(20);
+    expect(app.agents.activePolls).toBe(base + 1); // its slot was released; the other poll is untouched
+
+    ac2.abort();
+    await p2;
+    for (let i = 0; i < 50 && app.agents.activePolls > base; i++) await sleep(20);
+    expect(app.agents.activePolls).toBe(base);
+
+    // updates that arrived while nobody was (really) waiting are not lost
+    await call('say', { agent_id: partner, match_id: m.matchId, text: 'anyone there?' });
+    const w = await t('wait_for_update', { match_id: m.matchId, timeout_s: 1 });
+    expect(w.update).toBe('partner_spoke');
+    await client.close();
+  });
+});
+
 describe('stale sockets (reconnect race)', () => {
+  it('takeover releases a key still held on the superseded connection', async () => {
+    const mt = app.manager.create({ pace: 'realtime', overrides: { round: { countdownMs: 0 }, blip: { speed: 0 } } });
+    const open = async () => {
+      const ws = new WebSocket(app.url.replace('http', 'ws') + '/ws');
+      const msgs: ServerMsg[] = [];
+      ws.on('message', (d) => msgs.push(JSON.parse(d.toString())));
+      await new Promise((r) => ws.once('open', r));
+      return { ws, msgs };
+    };
+    const until = async (fn: () => boolean) => {
+      for (let i = 0; i < 100 && !fn(); i++) await sleep(20);
+      expect(fn()).toBe(true);
+    };
+    const s1 = await open();
+    s1.ws.send(JSON.stringify({ t: 'join', code: mt.joinCode, name: 'Ann' }));
+    const s0 = await open();
+    s0.ws.send(JSON.stringify({ t: 'join', code: mt.joinCode, name: 'Bea' }));
+    await until(() => s1.msgs.some((x) => x.t === 'joined') && s0.msgs.some((x) => x.t === 'joined'));
+    const joined = s1.msgs.find((x) => x.t === 'joined') as Extract<ServerMsg, { t: 'joined' }>;
+    const p = mt.getParticipant(joined.playerId)!;
+    const eng = mt.engine!;
+    await until(() => eng.phase === 'playing');
+    s1.ws.send(JSON.stringify({ t: 'input', input: 'A', state: 'down' }));
+    await until(() => eng.held[p.seat!] !== null);
+
+    const s2 = await open();
+    s2.ws.send(JSON.stringify({ t: 'rejoin', matchId: mt.id, playerId: joined.playerId }));
+    await until(() => s2.msgs.some((x) => x.t === 'joined'));
+    await until(() => eng.held[p.seat!] === null); // the old key-down did not survive the takeover
+    const axis = p.seat === 'X' ? 'x' : 'y';
+    const pos = eng.square[axis];
+    await sleep(300);
+    expect(eng.square[axis]).toBe(pos); // the square stopped moving
+    await until(() => eng.holder === null); // floor released after its 300 ms linger
+    s0.ws.close();
+    s2.ws.close();
+  });
+
   it('a newer connection takes over; the superseded socket cannot control or disconnect it', async () => {
     const m = await createMatch(app.url, 'standard', { pace: 'realtime' });
     const open = async () => {

@@ -174,6 +174,9 @@ export class Match {
     p.close = close;
     p.connected = true;
     if (old) old();
+    // Takeover: whatever the previous connection was holding (a key still down) must not keep
+    // moving the square or the floor. Its close event is ignored from now on, so release here.
+    this.releaseHeld(p);
     this.touch();
     if (this.cfg.chat.enabled) {
       if (p.role === 'player') send({ t: 'chatlog', entries: this.chatFor(p.id) as ChatEntryPlayer[] });
@@ -193,7 +196,11 @@ export class Match {
     p.connected = false;
     p.send = null;
     p.close = null;
-    if (this.engine && this.pace === 'realtime' && p.seat) this.engine.releaseAll(p.seat);
+    this.releaseHeld(p);
+  }
+
+  private releaseHeld(p: Participant): void {
+    if (this.engine && this.status === 'running' && this.pace === 'realtime' && p.seat) this.engine.releaseAll(p.seat);
   }
 
   /** Explicit leave. Lobby: free the slot. Running: the match is abandoned. */

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -26,6 +27,13 @@ const fail = (e: unknown): ToolResult => {
   const err = e instanceof ApiError ? { error: e.code, message: e.message } : { error: 'internal_error', message: 'internal error' };
   return { content: [{ type: 'text', text: JSON.stringify(err) }], isError: true };
 };
+
+/**
+ * The SDK's `extra.signal` only fires on an explicit MCP cancellation, not when the HTTP response
+ * goes away. The handler therefore runs each request inside this context, carrying a signal that
+ * is aborted when the response closes before it ended.
+ */
+const requestContext = new AsyncLocalStorage<{ signal: AbortSignal }>();
 
 /** Build one MCP server (one per session). The session remembers which agent registered. */
 export function buildMcpServer(agents: AgentService, principal: string): McpServer {
@@ -75,8 +83,10 @@ export function buildMcpServer(agents: AgentService, principal: string): McpServ
   server.registerTool(
     'wait_for_update',
     { description: 'Wait until something changes or the timeout passes.', inputSchema: toolShapes.wait_for_update },
-    ({ match_id, timeout_s }, extra) =>
-      run(() => agents.waitForUpdate(agentId, principal, match_id, timeout_s, extra.signal)),
+    ({ match_id, timeout_s }, extra) => {
+      const signals = [extra.signal, requestContext.getStore()?.signal].filter((x): x is AbortSignal => x !== undefined);
+      return run(() => agents.waitForUpdate(agentId, principal, match_id, timeout_s, AbortSignal.any(signals)));
+    },
   );
   server.registerTool(
     'leave_match',
@@ -99,6 +109,14 @@ export class McpHttpHandler {
   constructor(private readonly agents: AgentService) {}
 
   async handle(req: IncomingMessage, res: ServerResponse, body: unknown, principal: string): Promise<void> {
+    const ac = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) ac.abort();
+    });
+    return requestContext.run({ signal: ac.signal }, () => this.dispatch(req, res, body, principal));
+  }
+
+  private async dispatch(req: IncomingMessage, res: ServerResponse, body: unknown, principal: string): Promise<void> {
     const sid = req.headers['mcp-session-id'];
     const existing = typeof sid === 'string' ? this.sessions.get(sid) : undefined;
     if (existing) {
