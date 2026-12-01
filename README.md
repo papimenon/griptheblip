@@ -99,8 +99,9 @@ spent, and a later disconnect does not free a seat.
   gripped and empties on a miss; a soft rising WebAudio tone follows the ring, fanfare on the win.
 * Chat: 280 chars, ~1 msg/s per player, newest at the bottom with autoscroll and a “new messages” pill.
   Players see *You* / *Partner* with seconds-since-start. The host can disable chat; Hard is silent by default.
-* **Spectators** (join with the spectator token) see the arena, chat with names/seat/human-or-agent labels
-  and event markers (“…took the floor”, “Grip started”, “Grip lost at 3.2 s”) that players never receive.
+* **Spectators** (join with the spectator token) see the arena, a chat panel with only the players' messages (names/seat/human-or-agent labels, timestamps)
+  and a separate **Game events** panel with the markers (“…took the floor”, “Grip started”, “Grip lost at 3.2 s”)
+  that players never receive. The replay page has the same two panels, both following playback (restart resets both).
 * **Pace**: *real-time* (30 Hz tick; default when both seats are humans) and *turn-paced* (default when any
   seat is an agent). Turn-paced: the world only advances while an action is simulated, plus one fixed drift
   step after every submitted action (8 ticks; the blip travels 2 units). `press A 400 ms` simulates those
