@@ -132,8 +132,9 @@ describe('exploring bot against a synthetic world', () => {
     expect(trailKinds(ex, 'hypothesis').length).toBeGreaterThan(0);
     expect(trailKinds(ex, 'confirmed').some((t) => /A changed square\.x by \+/.test(t))).toBe(true);
     expect(trailKinds(ex, 'confirmed').some((t) => /ring rose/.test(t))).toBe(true);
-    expect(ex.holdSeconds).toBeGreaterThan(3.5);
-    expect(ex.holdSeconds).toBeLessThan(7);
+    // the mock's ring fills in 5 s of game time; the bot only ever saw the ring and the clock
+    expect(ex.holdSeconds).toBeGreaterThan(4);
+    expect(ex.holdSeconds).toBeLessThan(6.2);
   });
 
   it('works when the controlled thing is the dot, on the y axis, with flipped buttons', () => {

@@ -71,4 +71,17 @@ describe('two exploring bots against the real server', () => {
     expect(a.chatSent).toEqual([]);
     expect(b.chatSent).toEqual([]);
   }, 120_000);
+
+  it('re-probes in every failed round and ends with a loss instead of hanging', async () => {
+    // a square too small to ever contain the dot, short rounds: all three rounds fail
+    const m = app.manager.create({ preset: 'easy', seed: 5, overrides: { square: { size: 3 }, round: { limitMs: 15000 } } });
+    const lines: string[] = [];
+    const mk = (name: string) => runBot({ baseUrl: app.url, apiKey: KEY, name, code: m.joinCode, strategy: 'explore', maxSeconds: 60, transcript: (l) => name === 'L1' && lines.push(l) });
+    const [a, b] = await Promise.all([mk('L1'), mk('L2')]);
+    for (const r of [a, b]) expect(r).toMatchObject({ outcome: 'lost', roundsPlayed: 3, failedRounds: 3 });
+    const trail = lines.join('\n');
+    expect(trail.match(/a new round began/g)?.length).toBe(2); // rounds 2 and 3 each triggered a re-probe
+    expect(trail.match(/CONFIRMED: A changed/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(trail).toMatch(/RESULT: match over: lost/);
+  }, 120_000);
 });

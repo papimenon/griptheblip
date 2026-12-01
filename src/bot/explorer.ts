@@ -278,7 +278,9 @@ export class Explorer {
       const pr = prev['ring'];
       const dt = (prev['time_left_s'] ?? 0) - (flat['time_left_s'] ?? 0);
       if (pr !== undefined && pg) {
-        if (ring > pr + 0.0005 && dt > 0 && ring < 1) {
+        // Only intervals that start with a ring already filling: if the overlap began part-way through the interval,
+        // Δring covers less than Δt and the rate would be underestimated.
+        if (ring > pr + 0.0005 && pr > 0.001 && dt > 0 && ring < 1) {
           this.ringRise.dRing += ring - pr;
           this.ringRise.dT += dt;
           this.ringRise.n += 1;
@@ -302,14 +304,17 @@ export class Explorer {
     const onMax = Math.max(...this.glowOn);
     const offMin = Math.min(...this.glowOff);
     if (onMax >= offMin) return; // not separable by distance yet
-    const thr = (onMax + offMin) / 2;
+    // The evidence only brackets the switching distance to [onMax, offMin]; a midpoint of a sparse bracket is biased.
+    // If the shape's own half-size falls inside the bracket, that hypothesis is consistent with every sample: use it.
+    const consistent = big >= onMax - 0.6 && big <= offMin + 0.6;
+    const thr = consistent ? clamp(big, onMax, offMin) : (onMax + offMin) / 2;
     const first = this.glowThreshold === null;
     if (first || Math.abs(thr - (this.glowThreshold as number)) > 1) {
       this.glowThreshold = thr;
       this.note(
         first ? 'confirmed' : 'evidence',
         `glow is on whenever the offsets are within about ${thr.toFixed(1)} on both axes (on up to ${onMax.toFixed(1)}, off from ${offMin.toFixed(1)}; ${this.glowOn.length} on / ${this.glowOff.length} off samples). ` +
-          (Math.abs(thr - big) < 2.5 ? `That matches "the dot's centre lies inside the square" (half-size ${big.toFixed(1)}). So overlapping is what the glow reports.` : `That differs from the shape's half-size ${big.toFixed(1)}, so I trust the measured value.`),
+          (consistent ? `That matches "the dot's centre lies inside the square" (half-size ${big.toFixed(1)}). So overlapping is what the glow reports.` : `That differs from the shape's half-size ${big.toFixed(1)}, so I trust the measured bracket.`),
       );
     }
   }
@@ -462,7 +467,9 @@ export class Explorer {
   }
 
   private floorYield(): boolean {
-    if (this.floor.confirmed && this.snap?.floor === 'partner' && this.yields < 2) {
+    // While the partner is the one acting, a non-urgent move waits: racing for the floor just burns game time on a rejected
+    // press. The cap guards against a stale 'partner' reading when the partner has gone quiet.
+    if (this.floor.confirmed && this.snap?.floor === 'partner' && this.yields < 6) {
       this.yields += 1;
       return true;
     }
@@ -470,12 +477,15 @@ export class Explorer {
   }
 
   // ---- steer -----------------------------------------------------------------------------
-  private tolerance(): number {
-    const f = this.flat as Flat;
-    const g = this.geometry(f);
+  /** how far apart the two things can be on one axis while the ring still fills (hypothesis from the glow bracket, widened by ring evidence) */
+  private safeRadius(): number {
+    const g = this.geometry(this.flat as Flat);
     const prior = g ? Math.max(0.5, (this.glowThreshold ?? g.big) - g.small) : 4;
-    const safe = Math.max(prior, this.ringRiseMax);
-    return Math.max(0.8, 0.25 * safe * this.tolScale);
+    return Math.max(prior, this.ringRiseMax);
+  }
+
+  private tolerance(): number {
+    return Math.max(0.8, 0.25 * this.safeRadius() * this.tolScale);
   }
 
   private velocity(path: string): number {
@@ -511,8 +521,9 @@ export class Explorer {
     const errOther = Math.abs((f[`${target.name}.${other}`] as number) - (f[`${e0.entity}.${other}`] as number));
     const trigger = Math.max(0.5 * tol, 0.9);
 
+    const urgent = Math.abs(plan.move) > 0.6 * Math.max(0.5, this.safeRadius());
     if (Math.abs(plan.move) > trigger && plan.input) {
-      if (this.floorYield()) return { kind: 'wait', timeoutS: 0.1, why: 'partner has the floor; I wait my turn' };
+      if (!urgent && this.floorYield()) return { kind: 'wait', timeoutS: 0.1, why: 'partner has the floor; I wait my turn' };
       this.yields = 0;
       this.idleWaits = 0;
       return {
@@ -524,7 +535,10 @@ export class Explorer {
       };
     }
     // lined up on my axis: either keep time passing (everything lines up) or leave the move to the partner
-    const otherOk = glow || errOther <= tol * 1.6;
+    // Letting game time pass moves the dot away from whoever is slowest. So only pass time when the OTHER coordinate
+    // is comfortably inside the region where the ring still fills; otherwise leave the clock alone until my partner
+    // has corrected it (an idle partner is handled below by the knock after a couple of waits).
+    const otherOk = errOther <= Math.max(tol * 1.6, 0.55 * this.safeRadius());
     if (!glow && errOther <= 0.6 * tol && this.partnerAlignedClaim && Math.abs(err) <= 0.5 * tol) {
       // both of us claim to be lined up but the cue is off: my tolerance must be too loose
       this.tolScale = Math.max(0.5, this.tolScale * 0.8);
