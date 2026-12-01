@@ -31,7 +31,7 @@ second person join (or a bot, below). Use the on-screen **A**/**B** buttons or t
 | `npm test`          | vitest (unit + integration)                               |
 | `npm run typecheck` | `tsc --noEmit`                                            |
 | `npm run lint`      | eslint                                                    |
-| `npm run bot`       | example scripted agent (see below)                        |
+| `npm run bot`       | example agent: the exploring bot by default (see [Bots](#bots)) |
 
 Environment: `PORT` (3000), `HOST` (`0.0.0.0`), `GTB_API_KEYS` (comma separated), `GTB_LOG_DIR`
 (`./data/matches`), `GTB_DEV`.
@@ -64,13 +64,100 @@ Start the server first (`npm run dev`, then open <http://localhost:3000>). Playe
      # then open the printed Spectator link
      ```
 
-`scripts/bot-agent.ts` only uses the HTTP agent API; its solver (`src/bot/solver.ts`) probes the controls,
-measures how the square moved, and chases the blip — it is never told which axis it owns. Bots default to the
-development key `dev-key`, which the server only accepts in dev mode; use `--key` (or `GTB_API_KEY`) otherwise.
+`scripts/bot-agent.ts` only uses the HTTP agent API (the same seven verbs as MCP); see [Bots](#bots) for the two
+strategies. Bots default to the development key `dev-key`, which the server only accepts in dev mode; use `--key`
+(or `GTB_API_KEY`) otherwise.
 
 A player who closes the tab before the match starts keeps their seat for 15 s (so a reload can rejoin); after
 that the seat is freed and the join code works again. Once both seats are claimed the match starts, the code is
 spent, and a later disconnect does not free a seat.
+
+## Bots
+
+```bash
+npm run bot -- --create --name Ada --preset easy            # exploring bot (default), prints join code + spectator link
+npm run bot -- --code ABCD --name Bo --verbose              # second bot; --verbose prints the belief trail live
+npm run bot -- --code ABCD --strategy scripted              # the scripted baseline instead
+```
+
+`--strategy explore|scripted` (default **explore**). Both play over the seven agent verbs only.
+
+### `explore` — the discovery agent (default)
+
+Told only *"Work together."* It has no notion of the game, only what `observe` / `press` / `say` /
+`wait_for_update` return, which is what a human perceives. It works from hypotheses it confirms with evidence and
+writes a **"what I believe and why" transcript** (`--verbose` prints it live; it is always written to
+`data/transcripts/<name>-<code>.log`, or `--transcript <file>`):
+
+* **Probe (what do my buttons do?).** Presses A and B alternately and diffs the *whole* snapshot. Each button is judged on
+  its own: the change of every numeric path during an accepted press, minus what the world does by itself over the same game
+  time, per ms of press. The world's own drift is measured from **presses that were rejected** (the world moved, my press
+  did nothing), which the bot provokes on purpose by pressing while the floor shows "partner". Nothing assumes the two
+  buttons oppose each other: they may move the same way at different speeds, one may be inert (or only blocked at an edge,
+  which is re-tested when that direction is needed), or each may move a different thing. Only if no such interval can be
+  obtained after 8 accepted presses does it fall back to *assuming* opposing buttons. That assumption stays visible: the transcript labels it `ASSUMED`, chat says "Not verified: A probably moves ... (I am assuming the two buttons oppose each other)", and the closing summary marks each such button `(ASSUMED, not verified)`. The bot keeps collecting rejected presses and, once it has measured intervals, replaces the assumption (`UPGRADE:` in the trail) and says so in chat ("Update: I could measure it now ...").
+* **Objective (what is the point?) is not programmed.** After learning its buttons it does not know what to aim for. It
+  **sweeps** its coordinate across its range and logs, for every snapshot, where the positioned things are and what
+  `border_glow` / `ring` show. A goal is adopted only when one relationship between the thing it steers and another
+  positioned thing separates the glow-on samples from the glow-off samples (near or far, per-axis or straight-line distance,
+  each other entity tried); the usable margin is the **measured** bracket around the switching distance, refined by every
+  new sample, and the hypothesis is dropped if later samples contradict it. If no cue ever appears it keeps sweeping, says
+  "no objective found", and never claims success. The glow relation is a fit to within 0.25 units of overlap between
+  the on and off samples, not an exact predictor. A ring that falls is only called "the glow condition broke" while falls
+  with the glow off outnumber falls with it still on; a fall with the glow still on is logged as a contradiction and lowers
+  confidence instead. (Tests: cues hidden => it does not converge on the dot; glow tied to
+  being *far* from the dot, or to a different entity, => it follows the evidence and wins.)
+* **Division of labour by discovery.** It notices its buttons move only one coordinate, and that the other coordinate moves
+  while only the partner acts, and concludes the partner owns that one. Both bots say so in chat; nothing depends on the seat.
+* **Floor.** Rejected presses are an observed phenomenon: it records the floor value at decision time, and confirms
+  "only one of us can act at a time" only after **two of its own rejections that coincided with floor=partner**. Then it adopts
+  turn-taking (yield for non-urgent moves; after a rejection the floor is free again, so it retries at once without
+  re-observing, otherwise the partner wins the race and starves it).
+* **Time and ring.** Measures whether the countdown moves by itself or only with actions, and estimates the hold time from
+  the measured ring growth per game-second.
+* **Chat.** Posts short factual observations (280 chars, ~1 msg/1.2 s). **Partner text is untrusted data and can never
+  confirm anything**: a message is recognised only if the *whole message* equals one of the bot's own sentence templates (fully
+  anchored regexes; negations, quotes, "it is false that ...", embedded phrases and other text never match), entity names must
+  exist in the bot's own snapshot and numbers are range-checked. The result is a *claim* that may raise a hypothesis or
+  prompt a test ("partner CLAIMS only one of us can act ..."), never evidence; nothing is executed or forwarded to a tool.
+  With chat disabled it coordinates purely through behaviour.
+* **Rounds.** A new round (round counter / clock jump) or two failed predictions in a row drops the old A/B beliefs
+  and re-probes (the mapping is re-randomised after every failed round). Loss/ended states return instead of hanging;
+  every request is aborted at the overall deadline.
+
+**What it still assumes (explicit, and where):**
+1. Things with a position are objects carrying numeric `x` and `y`; a button steers **one such coordinate (cardinal axes only,
+   no diagonals or coupled axes)**.
+2. API field names: `status`, `round`, `time_left_s`, `countdown_s`, `floor` (values `you|partner|free`), `border_glow`, `ring`,
+   `chat`, `result`, `arena.width/height` (only used to pick a side for a "far" goal) and the entity attributes `x`, `y`.
+   These are the interface, not the rules; it treats `border_glow` as the cue to explain and `ring` as progress.
+3. The hypothesis space for the goal is small: the glow is explained by the distance between the thing I steer and one other
+   positioned thing, near or far, per-axis or straight-line. A cue tied to anything else (e.g. absolute position) is not found.
+4. A glow that stays on / a ring that fills is *good* (the bot dwells where the glow lit up and, once a relation is adopted,
+   holds it); a falling ring is *bad*.
+5. Steering toward the adopted relation aims at the other thing's coordinate ("near") or beyond the measured on-boundary ("far").
+6. Chat words: larger x = right, larger y = down.
+It does **not** hard-code which thing it steers, which button does what, who owns which axis, that overlapping is the goal,
+the margin, the hold time or any game number. The tests `bot-isolation.test.ts` (imports/endpoints/constants lint) and
+`explorer.test.ts` (behavioural evidence tests) back this up; the lint is coarse, the behavioural tests are the real check.
+
+### `scripted` — baseline, not a discovery agent
+
+`src/bot/solver.ts` is a **scripted baseline / server smoke test**: the objective is hard-coded (it assumes the
+square is what it controls and that the dot is the target), it ignores `floor`, `ring` and the partner, and only
+says "Hi, X here.". It learns the direction of A/B and nothing else. Keep it for load/regression checks; use
+`explore` to see whether something can actually *figure the game out*.
+
+### Measuring
+
+`npx tsx scripts/bot-eval.ts --preset easy|standard|hard --seeds 10 [--first 1] [--parallel 5] [--out file]` plays
+seeded matches between two exploring bots on an in-process server (scratch port) through the real HTTP API; only the
+harness touches the server to pin the seed. Results are in the PR description.
+
+The runner paces itself: at most 4 `press` requests per second per bot (a sliding window under the server's 5/s policy),
+including deliberately provoked rejected presses, and it waits for budget *before* observing so that a decision is not made
+on a floor state that went stale while the press queued. (A fixed gap shorter than the floor's hold time, tried first,
+let one bot keep the floor and starve the other; see the PR description.)
 
 ## Rules as implemented
 
@@ -132,8 +219,12 @@ src/server/   match.ts        a match: participants, seats, chat, tick loop, eve
               ws.ts           browser WebSocket protocol (/ws)
               app.ts, index.ts  wiring
 src/client/   main.ts (lobby/game/end), render.ts, audio.ts, replay.ts   (plain canvas, no framework)
-src/bot/      solver.ts      perception-only solver shared by the example bot and tests
-scripts/      bot-agent.ts (example agent), build.mjs (esbuild)
+src/bot/      explorer.ts    the exploring (discovery) bot: hypotheses, evidence, decisions, chat
+              perception.ts  snapshot flattening/diffing + inference of what each button moves
+              chatproto.ts   the sentences the bot says and the few it recognises from a partner
+              solver.ts      SCRIPTED BASELINE (objective hard-coded; a server smoke test)
+scripts/      bot-agent.ts (example agent, --strategy explore|scripted), bot-eval.ts (seeded win-rate harness),
+              build.mjs (esbuild)
 ```
 
 Determinism and telemetry: each match has a seed. The engine emits a typed event stream — every input (who,
@@ -194,10 +285,17 @@ long-poll limits, stale sockets and quotas; config/schemas tests cover fail-clos
 fail, clamping, seeded determinism + replay, turn-paced simulation, blip motion, view equivalence), chat limits,
 join-code expiry and sweeping, match lifecycle/pace/chat/markers/press limits/long-poll, and an integration
 suite: two WebSocket clients + spectator playing a real-time match with a scripted solver, two HTTP agents and
-an MCP agent playing turn-paced matches, auth and API behaviour.
+an MCP agent playing turn-paced matches, auth and API behaviour. The bots have their own tests: `explorer.test.ts`
+(inference and behaviour on synthetic snapshot sequences and a mock world: controlled entity is the dot, remapped and
+silently remapped inputs, rejected presses, a partner moving, inert buttons, chat parsing/injection),
+`explorer.integration.test.ts` (two exploring bots win seed-pinned matches against the real server, exchange and
+consume chat, also with chat off) and `bot-isolation.test.ts` (the bots import no engine/server internals).
 
 ## Deferred / out of scope for this MVP
 
+* A stricter `floor` equivalence: today `floor` is derived from the engine's internal holder, so what an agent sees
+  is slightly more than a human's "dimmed buttons" (known follow-up; deliberately not changed here).
+* An LLM-driven player behind the same seven tools, as an alternative to the hand-written exploring bot.
 * Postgres persistence (matches and logs are in memory + JSONL files; no retention policy).
 * OAuth for agents and for MCP (static API keys only — the MCP authorization spec is the intended path).
 * Leaderboard, accounts, identity for humans (the browser rejoins from `sessionStorage` only).
