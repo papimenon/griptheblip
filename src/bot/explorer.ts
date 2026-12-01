@@ -275,11 +275,19 @@ export class Explorer {
       // A falling ring is only called "the glow condition ended" once falls have been seen to coincide with the glow going off.
       if (glow === 0) this.ringFalls.glowOff += 1;
       else this.ringFalls.glowOn += 1;
-      const attributed = this.ringFalls.glowOff >= 2;
+      const fl = this.ringFalls;
+      // Attribution needs CURRENT support: this fall coincides with the glow being off, and falls with the glow off
+      // outnumber the ones that happened with it still on. A fall with the glow on contradicts the hypothesis.
+      const attributed = glow === 0 && fl.glowOff >= 2 && fl.glowOff > fl.glowOn;
+      const contradicted = glow !== 0 && fl.glowOff >= 2;
       this.note(
-        'evidence',
-        `the ring fell from ${(pr * 100).toFixed(0)}% to ${(ring * 100).toFixed(0)}% and the glow is now ${glow === 1 ? 'on' : 'off'}. Falls with the glow off: ${this.ringFalls.glowOff}, with it still on: ${this.ringFalls.glowOn}. ` +
-          (attributed ? 'So far the ring empties when the glow goes off; I treat a fall as "the glow condition broke" and aim tighter.' : 'I have not yet seen enough to say the ring is tied to the glow; no conclusion.'),
+        contradicted ? 'rejected' : 'evidence',
+        `the ring fell from ${(pr * 100).toFixed(0)}% to ${(ring * 100).toFixed(0)}% and the glow is now ${glow === 1 ? 'on' : 'off'}. Falls with the glow off: ${fl.glowOff}, with it still on: ${fl.glowOn}. ` +
+          (attributed
+            ? 'The ring empties when the glow goes off (this fall too); I treat a fall as "the glow condition broke" and aim tighter.'
+            : contradicted
+              ? 'This fall happened while the glow was still ON, which contradicts "the ring empties when the glow goes off". I lower my confidence in that link, do not blame the glow condition for this one, and will only trust it again when falls with the glow off outnumber these.'
+              : 'I have not yet seen enough to say the ring is tied to the glow; no conclusion.'),
       );
       if (attributed) {
         this.gripBreaks += 1;
@@ -289,7 +297,7 @@ export class Explorer {
     }
   }
 
-  /** Adopt a hypothesis about what the glow tracks only when the logged samples separate perfectly; re-test it on new samples. */
+  /** Adopt a hypothesis about what the glow tracks only when the logged samples separate (to within a small slack); re-test it on new samples. */
   private learnObjective(flat: Flat, glow: number): void {
     const rel = this.relation;
     if (rel) {
@@ -327,7 +335,7 @@ export class Explorer {
     this.relationMisses = 0;
     this.note(
       'hypothesis',
-      `from ${found.nOn} samples with the glow on and ${found.nOff} with it off, one relationship predicts it perfectly: "${this.relText(found)}". ` +
+      `from ${found.nOn} samples with the glow on and ${found.nOff} with it off, one relationship predicts it exactly on those samples (to within 0.25 units): "${this.relText(found)}". ` +
         (found.polarity === 'near' ? 'I will try to bring them together and hold it' : 'I will try to stay apart') +
         ' and check whether the ring then fills; if later samples disagree I drop it.',
     );
@@ -684,6 +692,7 @@ export class Explorer {
       this.onRejected(d, out, floorAtDecision);
       const nullDt = prevTl !== undefined && after['time_left_s'] !== undefined ? prevTl - (after['time_left_s'] as number) : 0;
       this.samples.push({ input: d.input, ms: d.ms, accepted: false, reason: out.reason, delta: diff(before ?? {}, after), gameDt: nullDt });
+      this.tryUpgradeAssumed();
       return;
     }
     const delta = diff(before ?? {}, after);
@@ -701,6 +710,7 @@ export class Explorer {
       this.note('evidence', `pressed ${d.input} for ${d.ms}ms (accepted). What changed in the snapshot: ${changes || 'nothing visible'}.`);
       this.reinfer();
     } else {
+      if (this.assumedControls() && this.samples.length < 400) this.samples.push(sample); // keep evidence flowing for the upgrade
       this.learnOnline(d, sample);
     }
   }
@@ -742,7 +752,7 @@ export class Explorer {
       partnerPaths: this.partnerPath ? new Set([this.partnerPath]) : undefined,
       nulls,
       // last resort, labelled in the trail: after many presses and still no interval without a press of mine
-      allowAssumedOpposition: acceptedN >= 16,
+      allowAssumedOpposition: acceptedN >= 8,
     });
     const noteKey = inf.notes.join('|');
     if (noteKey !== this.lastInferNote) {
@@ -790,9 +800,32 @@ export class Explorer {
     );
     const dA = this.dirOf('A');
     const dB = this.dirOf('B');
-    if (dA && dB) this.queue('axis', () => say.axis(e0.entity, dA, dB));
+    if (this.assumedControls() && dA && dB) this.queue('axis', () => say.axisHedged(e0.entity, dA, dB));
+    else if (dA && dB) this.queue('axis', () => say.axis(e0.entity, dA, dB));
     else this.queue('axis', () => say.axisPartial(e0.entity, this.verb(this.controls.A as Effect), this.verb(this.controls.B as Effect)));
     this.maybeConflict();
+  }
+
+  private assumedControls(): boolean {
+    return Object.values(this.controls).some((e) => e.assumed);
+  }
+
+  /**
+   * Controls adopted under the labelled opposition fallback stay provisional: every observe-only interval that arrives
+   * later (a rejected press) is another chance to MEASURE the effects, and a measured result replaces the assumption.
+   */
+  private tryUpgradeAssumed(): void {
+    if (!this.assumedControls()) return;
+    const nulls = this.samples.filter((x) => !x.accepted && x.reason === 'floor_held');
+    const inf = inferControls(this.samples, { inputs: this.inputs, partnerPaths: this.partnerPath ? new Set([this.partnerPath]) : undefined, nulls, allowAssumedOpposition: false });
+    if (inf.status !== 'confirmed' || Object.values(inf.controls).some((e) => e.assumed)) return;
+    const before = this.describe();
+    this.controls = inf.controls;
+    for (const [i, e] of Object.entries(inf.controls)) this.note('confirmed', `UPGRADE: ${e.basis} => ${i} ${this.verb(e)}. This replaces the earlier assumption (${before}).`);
+    const e0 = this.primary();
+    const dA = this.dirOf('A');
+    const dB = this.dirOf('B');
+    if (e0 && dA && dB) this.queue('axis-upgrade', () => `Update: I could measure it now. ${say.axis(e0.entity, dA, dB)}`);
   }
 
   private verb(e: Effect): string {
@@ -867,7 +900,7 @@ export class Explorer {
 
   describe(): string {
     const parts: string[] = [];
-    for (const [i, e] of Object.entries(this.controls)) parts.push(`${i} ${this.verb(e)}`);
+    for (const [i, e] of Object.entries(this.controls)) parts.push(`${i} ${this.verb(e)}${e.assumed ? ' (ASSUMED, not verified)' : ''}`);
     if (this.partnerPath) parts.push(`partner steers ${this.partnerPath}`);
     if (this.floor.confirmed) parts.push('one actor at a time');
     if (this.relation) parts.push(this.relText(this.relation)); else parts.push('no objective found');

@@ -1,7 +1,7 @@
 /**
  * Objective discovery. The bot is NOT told what the glow means. It logs (configuration, cue) samples while it explores,
- * and only when some relationship between the thing it steers and another positioned thing predicts the glow perfectly
- * does it adopt it as a hypothesis ("glow is on when X is near/far from Y within r"). Nothing here knows which entity
+ * and only when some relationship between the thing it steers and another positioned thing separates the glow-on from the
+ * glow-off samples (to within a small slack, not perfectly) does it adopt it as a hypothesis ("glow is on when X is near/far from Y within r"). Nothing here knows which entity
  * is which, whether near or far is good, or what size anything is.
  */
 import { entitiesOf, type Flat } from './perception';
@@ -42,7 +42,7 @@ export function distance(flat: Flat, a: string, b: string, feature: Feature): nu
 
 /**
  * The relation that best predicts the glow, or null when no pair/feature/polarity separates the on and off samples
- * (perfectly, up to `slack` units) or there are too few of either kind.
+ * (up to `slack` units of overlap between the two groups; not an exact fit) or there are too few of either kind.
  */
 export function learnRelation(samples: CueSample[], mover: string, minOn = 4, minOff = 8, slack = 0.25): Relation | null {
   const withGlow = samples.filter((s) => s.glow !== undefined);

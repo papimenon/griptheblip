@@ -26,6 +26,10 @@ export const say = {
     const only = axisOf(dirA) === 'x' ? 'sideways, never up or down' : 'up and down, never sideways';
     return `My A moves the ${entity} ${word(dirA)} and B moves it ${word(dirB)}. I only seem to move it ${only}.`;
   },
+  /** control directions that were assumed (opposing buttons), not measured: hedged, and deliberately not parseable as a claim */
+  axisHedged(entity: string, dirA: Dir, dirB: Dir): string {
+    return `Not verified: A probably moves the ${entity} ${word(dirA)} and B probably moves it ${word(dirB)} (I am assuming the two buttons oppose each other). I'll say so if I can measure it.`;
+  },
   axisPartial(entity: string, a: string, b: string): string {
     return `About my buttons: A ${a}, B ${b} (the ${entity} is what I can move).`;
   },

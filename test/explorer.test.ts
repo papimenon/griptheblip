@@ -136,7 +136,7 @@ describe('exploring bot against a synthetic world', () => {
     expect(ex.relation).toMatchObject({ mover: 'square', other: 'dot', polarity: 'near' });
     const idx = (re: RegExp) => ex.trail.findIndex((e) => re.test(e.text));
     expect(idx(/no objective found yet|nothing tells me what to aim for/)).toBeGreaterThanOrEqual(0);
-    expect(idx(/one relationship predicts it perfectly/)).toBeGreaterThan(idx(/nothing tells me what to aim for/));
+    expect(idx(/one relationship predicts it exactly on those samples/)).toBeGreaterThan(idx(/nothing tells me what to aim for/));
     expect(trailKinds(ex, 'confirmed').some((t) => /correctly predicted the glow/.test(t))).toBe(true);
     expect(trailKinds(ex, 'confirmed').some((t) => /A moved square\.x by \+/.test(t))).toBe(true);
     expect(trailKinds(ex, 'confirmed').some((t) => /ring rose/.test(t))).toBe(true);
@@ -437,5 +437,67 @@ describe('learnRelation with samples hugging the boundary', () => {
     expect(r).toMatchObject({ polarity: 'near', other: 'dot' });
     expect(r?.onBound).toBeCloseTo(8.9, 1);
     expect(r?.offBound).toBeCloseTo(9.1, 1);
+  });
+});
+
+
+describe('fallback uncertainty is preserved and repaired', () => {
+  const outgoing = (ex: Explorer) => {
+    const out: string[] = [];
+    for (let t = ex.takeOutgoing(); t; t = ex.takeOutgoing()) out.push(t);
+    return out;
+  };
+
+  it('assumed (opposition) controls are hedged in chat and describe(), then upgraded with a say when drift evidence arrives', () => {
+    const w = new MockWorld({ drift: { x: 0.8, y: 0 } }); // nobody ever rejects a press: no observe-only interval, so no way to measure drift
+    const ex = new Explorer({ name: 'T', chat: true });
+    const sent: string[] = [];
+    drive(ex, w, 150, () => sent.push(...outgoing(ex)));
+    expect(ex.controls.A?.assumed).toBe(true);
+    expect(ex.describe()).toMatch(/A .*\(ASSUMED, not verified\)/);
+    expect(trailKinds(ex, 'hypothesis').join('\n')).toMatch(/ASSUMED/);
+    const hedged = sent.find((t) => /^Not verified: A probably moves/.test(t));
+    expect(hedged).toBeDefined();
+    expect(sent.some((t) => /^My A moves the/.test(t))).toBe(false); // the unqualified sentence is not used for assumed controls
+    expect(parsePartnerText(hedged as string, ['square', 'dot'])).toEqual([]); // a hedge is not a claim either
+
+    // drift evidence now becomes available (the partner starts holding the floor): the belief is upgraded, loudly
+    w.o.rejectEvery = 3;
+    drive(ex, w, 150, () => sent.push(...outgoing(ex)));
+    expect(ex.controls.A?.assumed).toBeFalsy();
+    expect(ex.describe()).not.toMatch(/ASSUMED/);
+    expect(trail(ex)).toMatch(/UPGRADE: .* replaces the earlier assumption/);
+    expect(sent.some((t) => /^Update: I could measure it now\. My A moves the/.test(t))).toBe(true);
+  });
+});
+
+describe('ring attribution needs current support', () => {
+  const ringFall = (ex: Explorer, glowNow: boolean, from: number, to: number, tl: number) => {
+    const snap = (ring: number, glow: boolean, t: number) => ({ status: 'playing', time_left_s: t, countdown_s: 0, round: 1, floor: 'free', border_glow: glow, ring, square: { x: 10, y: 10, size: 20 }, dot: { x: 50, y: 50, r: 1.5 } });
+    ex.observe(snap(from, true, tl) as never, 'observe');
+    ex.observe(snap(to, glowNow, tl - 0.3) as never, 'observe');
+  };
+
+  it('two falls with the glow off are attributed; a later fall with the glow still ON is logged as a contradiction, not as a broken grip', () => {
+    const ex = new Explorer({ name: 'T', chat: false });
+    ringFall(ex, false, 0.5, 0.0, 100);
+    ringFall(ex, false, 0.5, 0.0, 90);
+    expect(ex.gripBreaks).toBe(1); // second fall is the first attributed one
+    const scale = (ex as unknown as { tolScale: number }).tolScale;
+    ringFall(ex, true, 0.5, 0.1, 80); // contradicting fall: the glow is on
+    expect(ex.gripBreaks).toBe(1);
+    expect((ex as unknown as { tolScale: number }).tolScale).toBe(scale);
+    expect(trailKinds(ex, 'rejected').join('\n')).toMatch(/contradicts .*lower my confidence/);
+    // one more with the glow off is not enough while falls-with-glow-on tie them (off 3 vs on 1 is enough; off must outnumber on)
+    ringFall(ex, false, 0.5, 0.0, 70);
+    expect(ex.gripBreaks).toBe(2);
+    ringFall(ex, true, 0.5, 0.1, 60);
+    ringFall(ex, true, 0.5, 0.1, 50);
+    ringFall(ex, false, 0.5, 0.0, 40); // off 4 vs on 3: still supported
+    ringFall(ex, true, 0.5, 0.1, 30);
+    ringFall(ex, true, 0.5, 0.1, 20);
+    const before = ex.gripBreaks;
+    ringFall(ex, false, 0.5, 0.0, 10); // off 5 vs on 5: no longer outnumbering, no claim
+    expect(ex.gripBreaks).toBe(before);
   });
 });
