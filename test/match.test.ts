@@ -222,6 +222,71 @@ describe('press (agent verb)', () => {
   });
 });
 
+describe('wait_for_update after the match is over', () => {
+  const lossy = { blip: { speed: 0 }, round: { countdownMs: 0, limitMs: 1000 } };
+  const fast = (p: Promise<unknown>) => Promise.race([p, new Promise((r) => setTimeout(() => r('TIMED_OUT'), 1500))]);
+
+  it('two concurrent polls both get match_ended (the first one must not consume it)', async () => {
+    const { match } = setup({ pace: 'turn' });
+    const a = join(match, 'a', 'agent');
+    join(match, 'b', 'agent');
+    const polls = [match.waitForUpdate(a.id, 5000), match.waitForUpdate(a.id, 5000), match.waitForUpdate(a.id, 5000)];
+    match.abandon();
+    expect(await fast(Promise.all(polls))).toEqual([['match_ended'], ['match_ended'], ['match_ended']]);
+  });
+
+  it('polls that arrive after the end return match_ended immediately, every time', async () => {
+    const { match } = setup({ pace: 'turn' });
+    const a = join(match, 'a', 'agent');
+    const b = join(match, 'b', 'agent');
+    const first = match.waitForUpdate(a.id, 5000);
+    match.abandon();
+    expect(await first).toEqual(['match_ended']);
+    for (let i = 0; i < 3; i++) {
+      expect(await fast(match.waitForUpdate(a.id, 60_000))).toEqual(['match_ended']);
+      expect(await fast(match.waitForUpdate(b.id, 60_000))).toEqual(['match_ended']); // the partner too
+    }
+  });
+
+  it('works for a loss and for a win, with concurrent and late polls', async () => {
+    // loss (real-time, driven by ticks)
+    const lost = setup({ pace: 'realtime', overrides: lossy });
+    const a = join(lost.match, 'a');
+    join(lost.match, 'b');
+    const early = [lost.match.waitForUpdate(a.id, 5000), lost.match.waitForUpdate(a.id, 5000)];
+    for (let i = 0; i < 400 && lost.match.status === 'running'; i++) lost.match.tickOnce();
+    expect(lost.match.result?.result).toBe('lost');
+    expect(await fast(Promise.all(early))).toEqual([['match_ended'], ['match_ended']]);
+    expect(await fast(lost.match.waitForUpdate(a.id, 60_000))).toEqual(['match_ended']);
+    // win
+    const won = setup({ pace: 'realtime', overrides: { blip: { speed: 0 }, round: { countdownMs: 0 } } });
+    const w = join(won.match, 'a');
+    join(won.match, 'b');
+    const e = won.match.engine!;
+    e.square = { x: 50, y: 50 };
+    e.blip.x = 50;
+    e.blip.y = 50;
+    const early2 = [won.match.waitForUpdate(w.id, 5000), won.match.waitForUpdate(w.id, 5000)];
+    for (let i = 0; i < 200 && won.match.status === 'running'; i++) won.match.tickOnce();
+    expect(won.match.result?.result).toBe('win');
+    expect(await fast(Promise.all(early2))).toEqual([['match_ended'], ['match_ended']]);
+    expect(await fast(won.match.waitForUpdate(w.id, 60_000))).toEqual(['match_ended']);
+  });
+
+  it('still reports other updates alongside match_ended, and an aborted poll stays empty', async () => {
+    const { match } = setup({ pace: 'turn' });
+    const a = join(match, 'a', 'agent');
+    const b = join(match, 'b', 'agent');
+    match.say(b.id, 'gg');
+    match.abandon();
+    expect(await match.waitForUpdate(a.id, 50)).toEqual(['match_ended', 'partner_spoke']);
+    expect(await match.waitForUpdate(a.id, 50)).toEqual(['match_ended']); // chat was consumed, the end is sticky
+    const ac = new AbortController();
+    ac.abort();
+    expect(await match.waitForUpdate(a.id, 50, ac.signal)).toEqual([]); // aborted: the client is gone
+  });
+});
+
 describe('wait_for_update', () => {
   it('returns immediately with partner_moved when the partner acted, and times out otherwise', async () => {
     const { match } = setup({ pace: 'turn' });

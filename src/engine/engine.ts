@@ -284,6 +284,8 @@ export class Engine {
       }
     }
 
+    // Precedence: capture is evaluated before the timeout, so a grip that completes on the round's final
+    // tick wins; the timeout only applies if the match is still 'playing' afterwards.
     this.checkCapture();
     if (this.phase === 'playing' && this.roundTicks * this.dtMs >= this.cfg.round.limitMs - EPS) {
       if (this.holdTicks > 0) this.endGrip();

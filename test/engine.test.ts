@@ -446,16 +446,49 @@ describe('three rounds, then the match is lost', () => {
     expect(view).toMatchObject({ status: 'lost', round: 3, rounds_total: 3, ring: 0, time_left_s: 0 });
   });
 
-  it('round 3 gets the same fresh start as round 2 (new layout, new countdown)', () => {
+  it('round 3 gets the same fresh start as round 2 (new layout, new mapping draw, new countdown)', () => {
     const { eng, events } = mk(failFast, 9);
-    ticks(eng, 119); // last play tick of round 1 not yet processed
+    const starts = () => events.filter((e): e is Extract<EngineEvent, { k: 'round_start' }> => e.k === 'round_start');
+    ticks(eng, 119);
     expect(eng.round).toBe(1);
-    ticks(eng, 1);
+    ticks(eng, 1); // round 1 times out
     expect(eng.round).toBe(2);
     expect(eng.phase).toBe('countdown');
     expect(eng.viewFor('X')).toMatchObject({ round: 2, rounds_total: 3, time_left_s: 1, countdown_s: 3 });
-    const starts = events.filter((e): e is Extract<EngineEvent, { k: 'round_start' }> => e.k === 'round_start');
-    expect(starts[1]?.square).not.toEqual(starts[0]?.square);
+    // round 2: countdown (inputs ignored), then 1 s of play, then it times out as well
+    expect(eng.down('X', 'A')).toEqual({ accepted: false, reason: 'not_playing' });
+    ticks(eng, 90);
+    expect(eng.phase).toBe('playing');
+    expect(eng.round).toBe(2);
+    ticks(eng, 29);
+    expect(eng.round).toBe(2);
+    ticks(eng, 1); // round 2 times out -> round 3 starts fresh
+    expect(eng.round).toBe(3);
+    expect(eng.failedRounds).toBe(2);
+    expect(eng.phase).toBe('countdown');
+    expect(eng.viewFor('X')).toMatchObject({ status: 'countdown', round: 3, rounds_total: 3, time_left_s: 1, countdown_s: 3, ring: 0, floor: 'free' });
+    expect(eng.holdTicks).toBe(0);
+    expect(eng.holder).toBeNull();
+    expect(eng.down('Y', 'B')).toEqual({ accepted: false, reason: 'not_playing' }); // still counting down
+    const [r1, r2, r3] = starts();
+    expect(starts()).toHaveLength(3);
+    expect(r3?.round).toBe(3);
+    expect(r3?.countdownMs).toBe(3000);
+    // new random layout each round (square and blip both re-drawn)
+    expect(r3?.square).not.toEqual(r2?.square);
+    expect(r3?.square).not.toEqual(r1?.square);
+    expect(r3?.blip).not.toEqual(r2?.blip);
+    expect(r3?.mapping).toBeDefined();
+    expect(eng.mapping).toEqual(r3?.mapping);
+    // and round 3 is playable once the countdown is over
+    ticks(eng, 90);
+    expect(eng.phase).toBe('playing');
+    expect(eng.down('Y', 'B').accepted).toBe(true);
+    // still a normal round with its own 1 s clock; failing it ends the match
+    eng.up('Y', 'B');
+    ticks(eng, 30);
+    expect(eng.phase).toBe('lost');
+    expect(eng.round).toBe(3);
   });
 
   it('a win in any round ends the match as a win, with the failed rounds before it', () => {
@@ -472,6 +505,74 @@ describe('three rounds, then the match is lost', () => {
     expect(events.some((e) => e.k === 'lost')).toBe(false);
     ticks(eng, 1000);
     expect(eng.round).toBe(2);
+  });
+
+  describe('win vs timeout on the same tick', () => {
+    // 3 s rounds (90 ticks), 1 s grip (30 ticks), no countdown, blip static. Precedence, as documented in
+    // the README: a win on or before the final tick wins; a grip that would finish one tick later loses.
+    const cfg = { round: { countdownMs: 0, limitMs: 3000 }, capture: { holdToWinMs: 1000 } };
+    const setup3 = (rounds: number) => {
+      const t = mk(cfg, 5);
+      ticks(t.eng, 90 * (rounds - 1)); // fail rounds 1..rounds-1
+      expect(t.eng.round).toBe(rounds);
+      t.eng.square = { x: 50, y: 50 };
+      t.eng.blip.x = 85;
+      t.eng.blip.y = 85;
+      return t;
+    };
+    const grip = (eng: Engine) => {
+      eng.blip.x = 50;
+      eng.blip.y = 50;
+    };
+
+    it('a win in round 3 ends the match as a win (no loss), with two failed rounds before it', () => {
+      const { eng, events } = setup3(3);
+      ticks(eng, 40);
+      grip(eng);
+      ticks(eng, 30);
+      expect(eng.phase).toBe('won');
+      expect(eng.round).toBe(3);
+      expect(events.find((e) => e.k === 'win')).toMatchObject({ round: 3, failedRounds: 2 });
+      expect(events.some((e) => e.k === 'lost')).toBe(false);
+      expect(events.filter((e) => e.k === 'round_fail')).toHaveLength(2);
+      ticks(eng, 500); // terminal: nothing more happens
+      expect(eng.phase).toBe('won');
+      expect(events.filter((e) => e.k === 'round_fail')).toHaveLength(2);
+    });
+
+    it('a grip completing exactly on the final tick of round 3 is a WIN, not a loss', () => {
+      const { eng, events } = setup3(3);
+      ticks(eng, 60); // roundTicks = 60
+      grip(eng);
+      ticks(eng, 29);
+      expect(eng.phase).toBe('playing'); // roundTicks 89, hold 29
+      ticks(eng, 1); // roundTicks 90 == limit AND hold reaches 30 on the same tick
+      expect(eng.roundTicks).toBe(90);
+      expect(eng.phase).toBe('won');
+      expect(events.some((e) => e.k === 'lost')).toBe(false);
+      expect(events.some((e) => e.k === 'round_fail' && e.round === 3)).toBe(false);
+      expect(events.find((e) => e.k === 'win')).toMatchObject({ round: 3, failedRounds: 2, roundTimeMs: 3000 });
+    });
+
+    it('a grip that would complete one tick AFTER the limit loses', () => {
+      const { eng, events } = setup3(3);
+      ticks(eng, 61);
+      grip(eng);
+      ticks(eng, 29); // roundTicks 90: only 29 ticks of hold -> timeout
+      expect(eng.phase).toBe('lost');
+      expect(events.find((e) => e.k === 'grip_end')).toBeDefined(); // the unfinished grip is closed out first
+      expect(events.some((e) => e.k === 'win')).toBe(false);
+    });
+
+    it('the same precedence holds in an earlier round: a win on the final tick beats the reset', () => {
+      const { eng, events } = setup3(1);
+      ticks(eng, 60);
+      grip(eng);
+      ticks(eng, 30);
+      expect(eng.phase).toBe('won');
+      expect(eng.round).toBe(1);
+      expect(events.some((e) => e.k === 'round_fail')).toBe(false);
+    });
   });
 
   it('maxRounds=1 loses on the first failure', () => {

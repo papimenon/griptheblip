@@ -543,12 +543,15 @@ export class Match {
     this.touch();
     const drain = (): Update[] => {
       const order: Update[] = ['match_ended', 'partner_spoke', 'partner_moved'];
-      const out = order.filter((u) => p.pending.has(u));
+      // The end of the match is a state, not an edge: once terminal (win / loss / abandoned) every
+      // poll reports it, however many polls are outstanding or arrive later.
+      const ended = this.status === 'ended';
+      const out = order.filter((u) => p.pending.has(u) || (ended && u === 'match_ended'));
       p.pending.clear();
       return out;
     };
     if (signal?.aborted) return Promise.resolve([]);
-    if (p.pending.size > 0) return Promise.resolve(drain());
+    if (p.pending.size > 0 || this.status === 'ended') return Promise.resolve(drain());
     return new Promise((resolve) => {
       const cleanup = () => {
         clearTimeout(t);

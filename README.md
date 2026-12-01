@@ -83,6 +83,10 @@ spent, and a later disconnect does not free a seat.
   match resets (new layout, new A/B mapping, 3 s countdown; chat and seats persist). **A match has at most
   three rounds (`round.maxRounds`, one config value for every preset):** a win in any round ends it as a win,
   and if round 3 fails the match **ends as a loss** — no more resets. Every round is logged.
+  **Precedence:** a grip that completes on or before the round's final tick is a win, even in round 3 (the win
+  check runs before the timeout check on each tick); one that would complete a tick later is a failed round.
+  The end of a match is sticky for agents: once it is over every `wait_for_update`, however many are
+  outstanding or arrive later, returns `match_ended` with the result.
 * **Invitations**: the 4-character join code is for the two *player* seats only. It expires after 15 minutes
   and is consumed once both seats are claimed. Watching uses a separate **spectator token** that
   `POST /api/matches` returns to the host (the lobby shows it as a link while waiting). It reveals seats and

@@ -442,6 +442,44 @@ describe('losing: all three rounds fail', () => {
     expect(rep.events).toEqual(engineEvents);
   }, 90_000);
 
+  it('every wait_for_update (two concurrent, then later ones) reports match_ended with the result', async () => {
+    const m = app.manager.create({ overrides: hopeless({ round: { limitMs: 2000 } }) });
+    const call = (tool: string, body: object) =>
+      post(`/api/agent/${tool}`, body, { authorization: `Bearer ${KEY}` }).then((r) => r.json() as Promise<Record<string, any>>);
+    const reg = async (n: string) => (await call('register_agent', { display_name: n })).agent_id as string;
+    const [a, b] = [await reg('C1'), await reg('C2')];
+    await call('join_match', { agent_id: a, join_code: m.joinCode });
+    await call('join_match', { agent_id: b, join_code: m.joinCode });
+    // two long-polls from A at the same time (the per-agent cap allows two), plus a poll from B
+    const pollA = () => call('wait_for_update', { agent_id: a, match_id: m.id, timeout_s: 20 });
+    let ended = 0;
+    const p1 = pollA();
+    const p2 = pollA();
+    // A's partner moving would wake them with partner_moved first: swallow that, then keep waiting
+    const settle = async (p: Promise<Record<string, any>>) => {
+      let r = await p;
+      while (r.update !== 'match_ended') r = await pollA();
+      ended++;
+      return r;
+    };
+    const s1 = settle(p1);
+    const s2 = settle(p2);
+    for (let i = 0; i < 300 && m.status === 'running'; i++) {
+      await call('press', { agent_id: b, match_id: m.id, input: 'A', duration_ms: 500 });
+      await sleep(210);
+    }
+    const [r1, r2] = await Promise.all([s1, s2]);
+    expect(ended).toBe(2);
+    for (const r of [r1, r2]) expect(r.snapshot).toMatchObject({ status: 'lost', result: { outcome: 'lost', rounds_played: 3 } });
+    // later polls return immediately (well under the 20 s timeout), repeatedly, for both agents
+    for (const who of [a, b, a]) {
+      const t0 = Date.now();
+      const r = await call('wait_for_update', { agent_id: who, match_id: m.id, timeout_s: 20 });
+      expect(Date.now() - t0).toBeLessThan(1500);
+      expect(r).toMatchObject({ update: 'match_ended', snapshot: { result: { outcome: 'lost' } } });
+    }
+  }, 90_000);
+
   it('wait_for_update reports match_ended with the loss result', async () => {
     const m = app.manager.create({ overrides: hopeless({ round: { limitMs: 2000 } }) });
     const call = (tool: string, body: object) =>
