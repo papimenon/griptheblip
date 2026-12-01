@@ -89,39 +89,55 @@ Told only *"Work together."* It has no notion of the game, only what `observe` /
 writes a **"what I believe and why" transcript** (`--verbose` prints it live; it is always written to
 `data/transcripts/<name>-<code>.log`, or `--transcript <file>`):
 
-* **Probe.** Presses A and B (same duration, alternating), diffs the *whole* snapshot around every press and
-  attributes a change to a button by the *contrast between the two buttons* (the dot's own drift and the clock move
-  the same way under both and cancel out). Tracks any numeric path, not "the square". Handles an input that does
-  nothing alone (blocked at an edge), buttons that are inert, ambiguous effects (longer presses), and a controlled
-  thing that is not the one you'd expect (a test drives it through a world where its buttons move the dot).
-* **Division of labour by discovery.** It notices that its buttons move only one coordinate of one thing, and that
-  the other coordinate moves while only the partner acts, and concludes the partner owns that one. Both bots say so
-  in chat; nothing depends on the seat.
-* **Floor.** Rejected presses are treated as an observed phenomenon: it records the floor value at decision time,
-  forms the hypothesis "only one of us can act at a time", confirms it after rejections that coincided with
-  floor=partner (or a matching report from the partner), then adopts turn-taking (yield while the partner is
-  actively moving; after a rejection the floor is free again, so it retries at once without re-observing, otherwise
-  the partner would win the race and starve it).
-* **Cues.** Correlates `border_glow` and `ring` with the geometry: learns where the glow switches on (and compares
-  it with the shape's half-size), that overlap lights it, that the ring only survives unbroken overlap, and estimates
-  how long a full ring takes from the *measured* ring growth rate per game second (not a constant).
-* **Time.** Measures whether the countdown moves by itself or only with actions.
-* **Chat.** Posts short factual observations ("My A moves the square left and B moves it right. I only seem to move
-  it sideways…", glow/ring findings, "only one of us seems able to act at a time", "lined up on my axis"), honours
-  280 chars and ~1 msg/s, and parses a *fixed set of key phrases* from the partner. Partner text is untrusted data:
-  it is matched by anchored regexes, only entity names present in the bot's own snapshot are accepted, numbers are
-  range-checked, and nothing is ever executed or forwarded to a tool. With chat disabled it coordinates purely
-  through behaviour.
+* **Probe (what do my buttons do?).** Presses A and B alternately and diffs the *whole* snapshot. Each button is judged on
+  its own: the change of every numeric path during an accepted press, minus what the world does by itself over the same game
+  time, per ms of press. The world's own drift is measured from **presses that were rejected** (the world moved, my press
+  did nothing), which the bot provokes on purpose by pressing while the floor shows "partner". Nothing assumes the two
+  buttons oppose each other: they may move the same way at different speeds, one may be inert (or only blocked at an edge,
+  which is re-tested when that direction is needed), or each may move a different thing. Only if no such interval can be
+  obtained after many presses does it fall back to *assuming* opposing buttons, and the transcript labels that `ASSUMED`.
+* **Objective (what is the point?) is not programmed.** After learning its buttons it does not know what to aim for. It
+  **sweeps** its coordinate across its range and logs, for every snapshot, where the positioned things are and what
+  `border_glow` / `ring` show. A goal is adopted only when one relationship between the thing it steers and another
+  positioned thing separates the glow-on samples from the glow-off samples (near or far, per-axis or straight-line distance,
+  each other entity tried); the usable margin is the **measured** bracket around the switching distance, refined by every
+  new sample, and the hypothesis is dropped if later samples contradict it. If no cue ever appears it keeps sweeping, says
+  "no objective found", and never claims success. A ring that falls is only called "the glow condition broke" once falls
+  have been seen to coincide with the glow going off. (Tests: cues hidden => it does not converge on the dot; glow tied to
+  being *far* from the dot, or to a different entity, => it follows the evidence and wins.)
+* **Division of labour by discovery.** It notices its buttons move only one coordinate, and that the other coordinate moves
+  while only the partner acts, and concludes the partner owns that one. Both bots say so in chat; nothing depends on the seat.
+* **Floor.** Rejected presses are an observed phenomenon: it records the floor value at decision time, and confirms
+  "only one of us can act at a time" only after **two of its own rejections that coincided with floor=partner**. Then it adopts
+  turn-taking (yield for non-urgent moves; after a rejection the floor is free again, so it retries at once without
+  re-observing, otherwise the partner wins the race and starves it).
+* **Time and ring.** Measures whether the countdown moves by itself or only with actions, and estimates the hold time from
+  the measured ring growth per game-second.
+* **Chat.** Posts short factual observations (280 chars, ~1 msg/1.2 s). **Partner text is untrusted data and can never
+  confirm anything**: a message is recognised only if the *whole message* equals one of the bot's own sentence templates (fully
+  anchored regexes; negations, quotes, "it is false that ...", embedded phrases and other text never match), entity names must
+  exist in the bot's own snapshot and numbers are range-checked. The result is a *claim* that may raise a hypothesis or
+  prompt a test ("partner CLAIMS only one of us can act ..."), never evidence; nothing is executed or forwarded to a tool.
+  With chat disabled it coordinates purely through behaviour.
 * **Rounds.** A new round (round counter / clock jump) or two failed predictions in a row drops the old A/B beliefs
-  and re-probes (the mapping is re-randomised after every failed round). Loss/ended states return instead of hanging.
+  and re-probes (the mapping is re-randomised after every failed round). Loss/ended states return instead of hanging;
+  every request is aborted at the overall deadline.
 
-**What it assumes (small, on purpose):** things with a position carry numeric `x`/`y`; a button steers one such
-coordinate (cardinal axes, no diagonals); the cue fields are `border_glow` and `ring`, arbitration is `floor`, the
-clock `time_left_s` (these are the API's field names, not the rules); overlap means axis-aligned containment (checked
-against the glow and replaced by the measured threshold); chat words use larger x = right, larger y = down. It does
-**not** hard-code which thing it steers, which button does what, who owns which axis, the hold time or any game
-number. A test (`test/bot-isolation.test.ts`) asserts the bot sources import nothing from the engine, server or
-shared config and only call the seven verbs.
+**What it still assumes (explicit, and where):**
+1. Things with a position are objects carrying numeric `x` and `y`; a button steers **one such coordinate (cardinal axes only,
+   no diagonals or coupled axes)**.
+2. API field names: `status`, `round`, `time_left_s`, `countdown_s`, `floor` (values `you|partner|free`), `border_glow`, `ring`,
+   `chat`, `result`, `arena.width/height` (only used to pick a side for a "far" goal) and the entity attributes `x`, `y`.
+   These are the interface, not the rules; it treats `border_glow` as the cue to explain and `ring` as progress.
+3. The hypothesis space for the goal is small: the glow is explained by the distance between the thing I steer and one other
+   positioned thing, near or far, per-axis or straight-line. A cue tied to anything else (e.g. absolute position) is not found.
+4. A glow that stays on / a ring that fills is *good* (the bot dwells where the glow lit up and, once a relation is adopted,
+   holds it); a falling ring is *bad*.
+5. Steering toward the adopted relation aims at the other thing's coordinate ("near") or beyond the measured on-boundary ("far").
+6. Chat words: larger x = right, larger y = down.
+It does **not** hard-code which thing it steers, which button does what, who owns which axis, that overlapping is the goal,
+the margin, the hold time or any game number. The tests `bot-isolation.test.ts` (imports/endpoints/constants lint) and
+`explorer.test.ts` (behavioural evidence tests) back this up; the lint is coarse, the behavioural tests are the real check.
 
 ### `scripted` — baseline, not a discovery agent
 

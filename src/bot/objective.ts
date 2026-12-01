@@ -55,7 +55,7 @@ export function learnRelation(samples: CueSample[], mover: string, minOn = 4, mi
   let best: Relation | null = null;
   for (const other of others) {
     // Prefer the simpler per-axis (chebyshev) description; only fall back to straight-line distance when it cannot separate the samples.
-    let perOther: Relation[] = [];
+    const perOther: Relation[] = [];
     for (const feature of ['chebyshev', 'euclid'] as Feature[]) {
       if (perOther.length) break;
       const on: number[] = [];
