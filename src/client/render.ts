@@ -15,7 +15,7 @@ export function drawArena(canvas: HTMLCanvasElement, s: DrawState): void {
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
   // faint grid for depth
-  ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+  ctx.strokeStyle = 'rgba(255,255,255,0.035)';
   ctx.lineWidth = 1;
   for (let i = 10; i < s.arena.width; i += 10) {
     ctx.beginPath();
@@ -32,6 +32,7 @@ export function drawArena(canvas: HTMLCanvasElement, s: DrawState): void {
   const half = s.square.size / 2;
   ctx.strokeStyle = css('--text');
   ctx.lineWidth = 3;
+  ctx.lineJoin = 'round';
   ctx.strokeRect((s.square.x - half) * k, (s.square.y - half) * k, s.square.size * k, s.square.size * k);
 
   // ring around the square: fills while gripped
@@ -50,11 +51,16 @@ export function drawArena(canvas: HTMLCanvasElement, s: DrawState): void {
     ctx.lineCap = 'butt';
   }
 
-  // blip
-  ctx.fillStyle = css('--blip');
+  // blip, with a soft halo so it reads against the grid
+  const blip = css('--blip');
+  ctx.save();
+  ctx.shadowColor = blip;
+  ctx.shadowBlur = 14;
+  ctx.fillStyle = blip;
   ctx.beginPath();
   ctx.arc(s.dot.x * k, s.dot.y * k, s.dot.r * k, 0, Math.PI * 2);
   ctx.fill();
+  ctx.restore();
 }
 
 /** Smooths the ring: rises with the server value, empties visibly after a miss. */

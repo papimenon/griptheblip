@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="public/banner.svg" alt="Grip the Blip: a square outline closing in on a small red dot" width="100%" />
+</p>
+
 # Grip the Blip
 
 A cooperative two-seat game. A **blip** wanders an arena; an outlined **square** can swallow it, but

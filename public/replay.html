@@ -4,13 +4,17 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Grip the Blip — replay</title>
+  <meta name="theme-color" content="#0a0c10" />
+  <meta name="color-scheme" content="dark" />
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
   <div class="center">
+    <a class="brand-mini" href="/" aria-label="Grip the Blip — lobby"><img src="/mark.svg" alt="" width="40" height="40" /></a>
     <h1>Replay</h1>
     <p class="muted" id="status">Loading…</p>
-    <div class="arena-wrap" id="arena-wrap" style="max-width:600px"><canvas id="arena" width="800" height="800"></canvas></div>
+    <div class="arena-wrap" id="arena-wrap" style="max-width:600px;margin-bottom:16px"><canvas id="arena" width="800" height="800"></canvas></div>
     <div class="row">
       <button id="play">Pause</button>
       <label for="speed">Speed</label>
@@ -19,7 +23,7 @@
       <a href="/">Lobby</a>
     </div>
     <div class="card"><h2>Details (revealed after the match)</h2><div id="details" class="muted"></div></div>
-    <div class="card"><h2>Events</h2><div class="log" id="events" style="height:240px"></div></div>
+    <div class="card"><h2>Events</h2><div class="log tall" id="events"></div></div>
   </div>
   <script type="module" src="/replay.js"></script>
 </body>
