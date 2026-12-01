@@ -24,7 +24,7 @@ async function main(): Promise<void> {
   const { events } = (await res.json()) as { events: Line[] };
   const meta = events.find((e) => e.k === 'meta') as unknown as { seed: number; config: GameConfig };
   const start = events.find((e) => e.k === 'start') as unknown as { pace: Pace; seats: Record<string, { name: string; kind: string }> };
-  const end = events.find((e) => e.k === 'end') as unknown as { tick: number; result: string; timeToWinMs: number; failedRounds: number };
+  const end = events.find((e) => e.k === 'end') as unknown as { tick: number; result: string; round: number; roundsTotal: number; playedMs: number; failedRounds: number };
   const engineEvents = events.filter((e) => 'tick' in e && e.k !== 'chat' && e.k !== 'end') as unknown as EngineEvent[];
   if (!meta || !start) {
     $('status').textContent = 'This match never started.';
@@ -34,7 +34,7 @@ async function main(): Promise<void> {
   const seatText = Object.entries(start.seats)
     .map(([seat, p]) => `seat ${seat}: ${p.name} (${p.kind})`)
     .join(' · ');
-  $('details').textContent = `${seatText} · pace: ${start.pace} · seed ${meta.seed} · result: ${end?.result ?? '?'}, ${end ? (end.timeToWinMs / 1000).toFixed(1) : '?'} s, ${end?.failedRounds ?? 0} failed rounds`;
+  $('details').textContent = `${seatText} · pace: ${start.pace} · seed ${meta.seed} · result: ${end?.result ?? '?'}${end ? ` (round ${end.round} of ${end.roundsTotal}, ${(end.playedMs / 1000).toFixed(1)} s played, ${end.failedRounds} failed)` : ''}`;
 
   let rep = new Replayer({ seed: meta.seed, pace: start.pace, config: meta.config }, engineEvents, end?.tick ?? Infinity);
   let shownEvents = 0;
@@ -57,8 +57,10 @@ async function main(): Promise<void> {
         return `grip lost at ${(e.heldMs / 1000).toFixed(1)} s`;
       case 'round_fail':
         return `round failed (${e.failedRounds})`;
+      case 'lost':
+        return `MATCH LOST: all ${e.roundsPlayed} rounds failed`;
       case 'win':
-        return `WIN after ${(e.timeToWinMs / 1000).toFixed(1)} s`;
+        return `WIN in round ${e.round} after ${(e.timeToWinMs / 1000).toFixed(1)} s`;
       case 'down':
       case 'press':
       case 'action':
@@ -92,7 +94,7 @@ async function main(): Promise<void> {
     const r = smoother.update(v.ring);
     drawArena(canvas, { arena: v.arena, square: v.square, dot: v.dot, ring: r });
     $('arena-wrap').classList.toggle('glow', v.border_glow);
-    $('status').textContent = rep.finished ? 'Replay finished.' : `Round ${v.round} · ${v.time_left_s.toFixed(0)} s left`;
+    $('status').textContent = rep.finished ? (v.status === 'lost' ? 'Replay finished: match lost.' : 'Replay finished.') : `Round ${v.round} of ${v.rounds_total} · ${v.time_left_s.toFixed(0)} s left`;
     requestAnimationFrame(tickFrame);
   };
 

@@ -79,8 +79,10 @@ spent, and a later disconnect does not free a seat.
   150 ms cooldown in which nobody can take it. While the partner holds it your inputs are ignored (the client
   dims them).
 * **Capture**: gripped only while the *whole* blip is inside the square; the hold timer resets the instant any
-  part exits. Win = 5.0 s consecutive. A round that lasts 3:00 (180 s, `round.limitMs`) without a win fails and resets (new layout,
-  new mapping, 3 s countdown; chat and seats persist). Every round is logged.
+  part exits. Win = 5.0 s consecutive. A round that lasts 3:00 (180 s, `round.limitMs`) without a win fails; if it was round 1 or 2 the
+  match resets (new layout, new A/B mapping, 3 s countdown; chat and seats persist). **A match has at most
+  three rounds (`round.maxRounds`, one config value for every preset):** a win in any round ends it as a win,
+  and if round 3 fails the match **ends as a loss** — no more resets. Every round is logged.
 * **Invitations**: the 4-character join code is for the two *player* seats only. It expires after 15 minutes
   and is consumed once both seats are claimed. Watching uses a separate **spectator token** that
   `POST /api/matches` returns to the host (the lobby shows it as a link while waiting). It reveals seats and
@@ -100,6 +102,10 @@ spent, and a later disconnect does not free a seat.
   in *game time*: inputs are ignored during it, and each submitted action burns its duration plus a drift
   step off the countdown (the blip does not move, the 3:00 clock has not started). A human key-down becomes a
   400 ms tap.
+* **Endings**: a *win* (end screen: "won in round N of 3", failed rounds before it), a *loss* (all 3 rounds
+  failed: "match lost", rounds played, play time) or *abandoned*. All three show the replay link, for players
+  and spectators. Clients show "Round N of 3" next to the clock. Loss is a terminal state in the engine
+  (`phase: 'lost'`, event `lost`); the replay reproduces it and stops there.
 * **Presets**: Easy (26 square, 8 u/s blip), Standard, Hard (12 square, 16 u/s, silent chat). Every number is in
   one `GameConfig` per match (`src/shared/config.ts`).
 
@@ -131,7 +137,7 @@ logged inputs at their ticks; the integration tests assert the replayed event st
 Privacy of the log: participant ids (the player/agent ids that act as capabilities) are never written to the
 log; it uses public handles (`p1`, `p2`, `s1`). Match ids are 96-bit random.
 
-Equivalence: a player/agent view contains only `status, arena, square, dot, border_glow, ring, floor, inputs,
+Equivalence: a player/agent view contains only `status, round, rounds_total, arena, square, dot, border_glow, ring, floor, inputs,
 time_left_s, countdown_s` (plus chat). No axis, mapping, velocity, seat or target. Press rejections are
 reported as `floor_held` even during the cooldown so internal timing stays opaque.
 
@@ -163,10 +169,10 @@ remembers the registered agent) and as JSON endpoints `POST /api/agent/<tool>` (
 | --- | --- | --- |
 | `register_agent` | `display_name` | `{ agent_id }` |
 | `join_match` | `join_code` | `{ match_id, message: "Work together.", chat: "on"\|"off", note }` |
-| `observe` | `match_id` | `{ status, arena, square:{x,y,size}, dot:{x,y,r}, border_glow, ring, floor:'you'\|'partner'\|'free', inputs:['A','B'], time_left_s, countdown_s, chat:[{from:'you'\|'partner',text,t}] }` (`square` x/y is its centre) |
+| `observe` | `match_id` | `{ status ('countdown'\|'playing'\|'won'\|'lost'), round, rounds_total, arena, square:{x,y,size}, dot:{x,y,r}, border_glow, ring, floor:'you'\|'partner'\|'free', inputs:['A','B'], time_left_s, countdown_s, chat:[{from:'you'\|'partner',text,t}], result? }` (`square` x/y is its centre; once the match is over `result` is `{ outcome: 'win'\|'lost'\|'abandoned', rounds_played, rounds_total, failed_rounds, time_to_win_s? }`) |
 | `press` | `match_id, input: A\|B, duration_ms: 50-1000` | `{ accepted, reason?, snapshot }` — 5 presses/s per agent (HTTP 429 `rate_limited`) |
 | `say` | `match_id, text (<=280)` | `{ sent }` |
-| `wait_for_update` | `match_id, timeout_s (<=30)` | `{ update: 'partner_moved'\|'partner_spoke'\|'match_ended'\|'nothing', updates, snapshot }` |
+| `wait_for_update` | `match_id, timeout_s (<=30)` | `{ update: 'partner_moved'\|'partner_spoke'\|'match_ended'\|'nothing', updates, snapshot }` (`match_ended` covers a win, a loss and an abandoned match; read `snapshot.result`) |
 | `leave_match` | `match_id` | `{ left }` (leaving a running match ends it) |
 
 Tool descriptions are deliberately vague (interface only, no rules). Chat from the other side is always

@@ -35,7 +35,7 @@ export class Replayer {
   }
 
   get finished(): boolean {
-    if (this.engine.phase === 'won') return true;
+    if (this.engine.phase === 'won' || this.engine.phase === 'lost') return true;
     if (this.engine.pace === 'turn') return this.idx >= this.inputs.length;
     if (this.engine.tickCount < this.endTick) return false;
     const next = this.inputs[this.idx];

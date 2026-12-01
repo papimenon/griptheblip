@@ -70,6 +70,11 @@ export class Engine {
     this.startRound();
   }
 
+  /** total game time played across all rounds (countdowns excluded) */
+  get playedMs(): number {
+    return round1(this.totalPlayTicks * this.dtMs);
+  }
+
   get nowMs(): number {
     return this.tickCount * this.dtMs;
   }
@@ -243,7 +248,7 @@ export class Engine {
   // ---- simulation -----------------------------------------------------------
   /** Advance one fixed tick. `blipDistance` overrides the blip's per-tick travel (drift steps). */
   tick(blipDistance?: number): void {
-    if (this.phase === 'won') return;
+    if (this.phase === 'won' || this.phase === 'lost') return;
     if (this.phase === 'countdown') {
       this.tickCount += 1;
       this.countdownTicks -= 1;
@@ -284,7 +289,15 @@ export class Engine {
       if (this.holdTicks > 0) this.endGrip();
       this.failedRounds += 1;
       this.emit({ k: 'round_fail', failedRounds: this.failedRounds });
-      this.startRound();
+      if (this.round >= this.cfg.round.maxRounds) {
+        // The last round failed: the match is over. No more resets.
+        this.phase = 'lost';
+        this.held = { X: null, Y: null };
+        this.holder = null;
+        this.emit({ k: 'lost', failedRounds: this.failedRounds, roundsPlayed: this.round, playedMs: this.playedMs });
+      } else {
+        this.startRound();
+      }
     }
   }
 
@@ -395,6 +408,8 @@ export class Engine {
       border_glow: this.phase === 'playing' && this.blipCentreInside(),
       ring: this.phase === 'won' ? 1 : round3(Math.min(1, (this.holdTicks * this.dtMs) / this.cfg.capture.holdToWinMs)),
       time_left_s: round1(timeLeft / 1000),
+      round: this.round,
+      rounds_total: this.cfg.round.maxRounds,
       countdown_s: this.phase === 'countdown' ? round1((this.countdownTicks * this.dtMs) / 1000) : 0,
     };
   }
@@ -406,7 +421,7 @@ export class Engine {
   }
 
   spectatorView(): SpectatorView {
-    return { ...this.baseView(), floor: this.holder ?? 'free', round: this.round, failedRounds: this.failedRounds };
+    return { ...this.baseView(), floor: this.holder ?? 'free', failedRounds: this.failedRounds };
   }
 }
 

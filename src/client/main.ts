@@ -217,11 +217,12 @@ function onView(v: PlayerView | SpectatorView): void {
       void num.offsetWidth; // restart the pop animation
       num.classList.add('tick');
     }
-    $('cd-label').textContent = sawPlaying ? "Time's up — new round" : 'Get ready';
+    $('cd-label').textContent = sawPlaying ? `Time's up — round ${v.round} of ${v.rounds_total}` : `Round ${v.round} of ${v.rounds_total} — get ready`;
   } else {
     $('cd-num').classList.remove('tick');
   }
   $('arena-wrap').classList.toggle('glow', v.border_glow);
+  $('round').textContent = `Round ${v.round} of ${v.rounds_total}`;
   $('clock').textContent = formatClock(v.time_left_s);
   const level = clockLevel(v.time_left_s, v.status);
   const bar = $('clockbar');
@@ -232,9 +233,9 @@ function onView(v: PlayerView | SpectatorView): void {
     $('pad-B').classList.toggle('dim', v.floor === 'partner');
   } else {
     const holder = v.floor === 'free' ? 'nobody' : `seat ${v.floor}`;
-    $('banner').textContent = `Round ${v.round} · failed ${v.failedRounds} · floor: ${holder}`;
+    $('banner').textContent = `Failed rounds: ${v.failedRounds} · floor: ${holder}`;
   }
-  sound.setRing(v.status === 'won' ? 0 : v.ring);
+  sound.setRing(v.status === 'won' || v.status === 'lost' ? 0 : v.ring);
 }
 
 // ---- chat --------------------------------------------------------------------------
@@ -348,19 +349,30 @@ window.addEventListener('blur', () => {
 function onEnded(r: MatchResult): void {
   ended = true;
   pressed.clear();
+  const spectator = role === 'spectator';
+  const of = `round ${r.round} of ${r.roundsTotal}`;
+  $('end').classList.toggle('lost', r.result === 'lost');
   if (r.result === 'win') {
     sound.fanfare();
-    $('end-result').textContent = role === 'spectator' ? 'The players gripped the blip!' : 'You gripped the blip!';
+    $('end-result').textContent = spectator ? 'The players gripped the blip!' : 'You gripped the blip!';
+    $('end-detail').textContent = `Won in ${of}`;
     $('end-time').textContent = `Time to win: ${(r.timeToWinMs / 1000).toFixed(1)} s of play`;
+    $('end-failed').textContent = `Failed rounds before the win: ${r.failedRounds}`;
+  } else if (r.result === 'lost') {
+    $('end-result').textContent = spectator ? 'The players lost' : 'Time ran out';
+    $('end-detail').textContent = `Match lost: all ${r.roundsTotal} rounds failed. The blip got away.`;
+    $('end-time').textContent = `Rounds played: ${r.round} of ${r.roundsTotal} (${(r.playedMs / 1000).toFixed(0)} s of play)`;
+    $('end-failed').textContent = `Failed rounds: ${r.failedRounds}`;
   } else {
     $('end-result').textContent = 'The match ended early.';
+    $('end-detail').textContent = `Reached ${of}`;
     $('end-time').textContent = 'Nobody gripped the blip this time.';
+    $('end-failed').textContent = `Failed rounds: ${r.failedRounds}`;
   }
-  $('end-failed').textContent = `Failed rounds: ${r.failedRounds}`;
   ($('end-replay') as HTMLAnchorElement).href = r.replay;
   ($('end-log') as HTMLAnchorElement).href = r.log;
   store.set(null);
-  setTimeout(() => show('end'), r.result === 'win' ? 1400 : 0);
+  setTimeout(() => show('end'), r.result === 'win' ? 1400 : r.result === 'lost' ? 1200 : 0);
 }
 
 // ---- render loop ------------------------------------------------------------------------

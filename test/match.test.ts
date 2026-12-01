@@ -429,3 +429,85 @@ describe('lobby seats on disconnect', () => {
     match.dispose();
   });
 });
+
+describe('three rounds, then lost (match level)', () => {
+  const lossy = { blip: { speed: 0 }, round: { countdownMs: 0, limitMs: 1000 } };
+
+  it('real-time: ends as a loss after round 3 fails, with result, markers, notifications and log', async () => {
+    const { Replayer } = await import('../src/engine/replay');
+    const { match } = setup({ pace: 'realtime', overrides: lossy });
+    const a = join(match, 'Ann');
+    const b = join(match, 'Bea');
+    const s = join(match, 'Sam', 'human', 'spectator');
+    const aMsgs = capture(match, a);
+    const sMsgs = capture(match, s);
+    const rounds = new Set<number>();
+    for (let i = 0; i < 400 && match.status === 'running'; i++) {
+      match.tickOnce();
+      rounds.add(match.engine!.round);
+    }
+    expect([...rounds]).toEqual([1, 2, 3]);
+    expect(match.status).toBe('ended');
+    expect(match.result).toMatchObject({ result: 'lost', round: 3, roundsTotal: 3, failedRounds: 3, timeToWinMs: 0, playedMs: 3000 });
+    expect(match.result?.replay).toContain(match.id);
+    // players and spectators are told; a final state shows the terminal status
+    for (const msgs of [aMsgs, sMsgs]) {
+      expect(msgs.find((m) => m.t === 'ended')).toMatchObject({ result: { result: 'lost', round: 3 } });
+    }
+    const last = [...aMsgs].reverse().find((m) => m.t === 'state') as Extract<ServerMsg, { t: 'state' }>;
+    expect(last.view).toMatchObject({ status: 'lost', round: 3, rounds_total: 3 });
+    expect(a.pending.has('match_ended')).toBe(true);
+    expect(b.pending.has('match_ended')).toBe(true);
+    const markers = sMsgs.filter((m): m is Extract<ServerMsg, { t: 'marker' }> => m.t === 'marker').map((m) => m.text);
+    expect(markers.filter((t) => /^Round \d failed/.test(t))).toHaveLength(3);
+    expect(markers).toContain('Match lost: all 3 rounds failed');
+    // nothing more happens after the end
+    const ticks0 = match.engine!.tickCount;
+    match.tickOnce();
+    expect(match.engine!.tickCount).toBe(ticks0);
+    expect(match.press(a.id, 'A', 100)).toMatchObject({ accepted: false, reason: 'not_running' });
+    expect(match.say(a.id, 'gg')).toEqual({ ok: false, error: 'not_running' });
+    // log: engine 'lost' event + 'end' line; replay reproduces the loss and stops there
+    const kinds = match.log.lines.map((l) => l.k);
+    expect(kinds).toContain('lost');
+    expect(match.log.lines.find((l) => l.k === 'end')).toMatchObject({ result: 'lost', round: 3, roundsTotal: 3 });
+    const meta = match.log.lines.find((l) => l.k === 'meta') as unknown as { seed: number; config: never };
+    const end = match.log.lines.find((l) => l.k === 'end') as unknown as { tick: number };
+    const events = match.log.lines.filter((l) => 'tick' in l && l.k !== 'chat' && l.k !== 'end') as never[];
+    const rep = new Replayer({ seed: meta.seed, pace: 'realtime', config: meta.config }, events, end.tick);
+    rep.runToEnd();
+    expect(rep.engine.phase).toBe('lost');
+    expect(rep.events).toEqual(events);
+  });
+
+  it('turn-paced: the same three-round loss through press()', async () => {
+    const { match, clock } = setup({ pace: 'turn', overrides: lossy });
+    const a = join(match, 'a', 'agent');
+    const b = join(match, 'b', 'agent');
+    let n = 0;
+    while (match.status === 'running' && n++ < 300) {
+      match.press(n % 2 ? a.id : b.id, 'A', 300);
+      clock.advance(250); // stay under the per-participant press limit
+    }
+    expect(match.status).toBe('ended');
+    expect(match.result).toMatchObject({ result: 'lost', round: 3, roundsTotal: 3, failedRounds: 3 });
+    expect(await match.waitForUpdate(a.id, 10)).toContain('match_ended');
+    expect(match.view(a.id)).toMatchObject({ status: 'lost', round: 3 });
+    expect(match.press(a.id, 'A', 100).reason).toBe('not_running');
+  });
+
+  it('a win in round 2 ends the match as a win and reports the failed round', () => {
+    const { match } = setup({ pace: 'realtime', overrides: { blip: { speed: 0 }, round: { countdownMs: 0, limitMs: 6000 }, capture: { holdToWinMs: 1000 } } });
+    join(match, 'a');
+    join(match, 'b');
+    for (let i = 0; i < 6 * 30; i++) match.tickOnce(); // round 1 fails
+    expect(match.engine!.round).toBe(2);
+    const e = match.engine!;
+    e.square = { x: 50, y: 50 };
+    e.blip.x = 50;
+    e.blip.y = 50;
+    for (let i = 0; i < 40; i++) match.tickOnce();
+    expect(match.status).toBe('ended');
+    expect(match.result).toMatchObject({ result: 'win', round: 2, roundsTotal: 3, failedRounds: 1 });
+  });
+});

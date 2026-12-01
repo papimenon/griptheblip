@@ -30,6 +30,7 @@ export interface BotResult {
   outcome: string;
   timeToWinS?: number;
   failedRounds?: number;
+  roundsPlayed?: number;
   presses: number;
 }
 
@@ -72,10 +73,11 @@ export async function runBot(o: BotOptions): Promise<BotResult> {
   let lastAction = 'start';
   while (Date.now() < deadline) {
     const obs = (await call('observe', { match_id: matchId }, agentId)) as Json;
-    if (obs.result || obs.status === 'won') {
+    if (obs.result || obs.status === 'won' || obs.status === 'lost') {
+      // The match is over: a win, or a loss after every round failed. Stop instead of waiting for more.
       const r = obs.result as Json | undefined;
       log(`${o.name}: match over ${JSON.stringify(r)}`);
-      return { matchId, agentId, outcome: r?.outcome ?? 'win', timeToWinS: r?.time_to_win_s, failedRounds: r?.failed_rounds, presses };
+      return { matchId, agentId, outcome: r?.outcome ?? (obs.status === 'lost' ? 'lost' : 'win'), timeToWinS: r?.time_to_win_s, failedRounds: r?.failed_rounds, roundsPlayed: r?.rounds_played, presses };
     }
     if (obs.status === 'waiting_for_partner') {
       await call('wait_for_update', { match_id: matchId, timeout_s: 1 }, agentId);

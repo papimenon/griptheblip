@@ -14,7 +14,7 @@ export function formatClock(timeLeftS: number): string {
 }
 
 /** Urgency only applies while the round is actually being played. */
-export function clockLevel(timeLeftS: number, status: 'countdown' | 'playing' | 'won'): ClockLevel {
+export function clockLevel(timeLeftS: number, status: 'countdown' | 'playing' | 'won' | 'lost'): ClockLevel {
   if (status !== 'playing') return 'normal';
   if (timeLeftS <= CLOCK_CRIT_S) return 'crit';
   if (timeLeftS <= CLOCK_WARN_S) return 'warn';

@@ -19,7 +19,8 @@ export interface GameConfig {
   square: { size: number; speed: number; minStartDistance: number };
   floor: { releaseMs: number; cooldownMs: number };
   capture: { holdToWinMs: number };
-  round: { limitMs: number; countdownMs: number };
+  /** limitMs: game clock per round; countdownMs: start/reset countdown; maxRounds: the match is lost when this many rounds have failed */
+  round: { limitMs: number; countdownMs: number; maxRounds: number };
   turn: {
     /** ticks of world drift after every submitted action */
     driftTicks: number;
@@ -54,7 +55,7 @@ export const STANDARD: GameConfig = {
   square: { size: 18, speed: 30, minStartDistance: 30 },
   floor: { releaseMs: 300, cooldownMs: 150 },
   capture: { holdToWinMs: 5000 },
-  round: { limitMs: 180_000, countdownMs: 3000 },
+  round: { limitMs: 180_000, countdownMs: 3000, maxRounds: 3 },
   turn: { driftTicks: 8, driftBlipUnits: 2, minPressMs: 50, maxPressMs: 1000, tapMs: 400 },
   chat: { enabled: true, maxLen: 280, minIntervalMs: 1000, historyLimit: 200 },
   agent: { pressesPerSec: 5, maxWaitSec: 30 },

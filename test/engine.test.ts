@@ -191,7 +191,7 @@ describe('capture, win, fail', () => {
 
   it('re-randomizes the A/B mapping after failed rounds (deterministically per seed)', () => {
     const run = (seed: number) => {
-      const { eng, events } = mk({ round: { limitMs: 500 } }, seed);
+      const { eng, events } = mk({ round: { limitMs: 500, maxRounds: 1000 } }, seed);
       ticks(eng, 15 * 12);
       return events.filter((e): e is Extract<EngineEvent, { k: 'round_start' }> => e.k === 'round_start');
     };
@@ -399,10 +399,133 @@ describe('turn-paced simulation', () => {
 
   it('turn-paced countdown replays deterministically', () => {
     const a = mk({ round: { countdownMs: 3000, limitMs: 3000 }, blip: { speed: 12 } }, 21, 'turn');
-    for (let i = 0; i < 60; i++) a.eng.simulateAction(i % 2 ? 'X' : 'Y', i % 3 ? 'A' : 'B', 300);
+    for (let i = 0; i < 60 && a.eng.phase !== 'lost'; i++) a.eng.simulateAction(i % 2 ? 'X' : 'Y', i % 3 ? 'A' : 'B', 300);
     expect(a.eng.failedRounds).toBeGreaterThan(0);
     const rep = new Replayer({ seed: 21, pace: 'turn', config: a.cfg }, a.events);
     rep.runToEnd();
+    expect(rep.events).toEqual(a.events);
+  });
+});
+
+describe('three rounds, then the match is lost', () => {
+  const failFast = { round: { countdownMs: 3000, limitMs: 1000 } }; // blip static, far from the square
+
+  it('maxRounds is one config value shared by every preset', () => {
+    for (const p of ['easy', 'standard', 'hard'] as const) expect(buildConfig(p).round.maxRounds).toBe(3);
+    expect(buildConfig('standard', { round: { maxRounds: 5 } }).round.maxRounds).toBe(5);
+  });
+
+  it('rounds 1 and 2 reset as before; failing round 3 ends the match as a loss (real-time)', () => {
+    const { eng, events } = mk(failFast, 9);
+    const roundOf = () => eng.round;
+    const seen: number[] = [];
+    // each round: 90 countdown ticks + 30 play ticks
+    for (let i = 0; i < 3 * 120; i++) {
+      eng.tick();
+      if (seen[seen.length - 1] !== roundOf()) seen.push(roundOf());
+    }
+    expect(seen).toEqual([1, 2, 3]);
+    expect(eng.phase).toBe('lost');
+    expect(eng.round).toBe(3); // no round 4
+    expect(eng.failedRounds).toBe(3);
+    expect(events.filter((e) => e.k === 'round_start')).toHaveLength(3);
+    expect(events.filter((e) => e.k === 'round_fail')).toHaveLength(3);
+    const lost = events.filter((e) => e.k === 'lost');
+    expect(lost).toEqual([expect.objectContaining({ k: 'lost', round: 3, roundsPlayed: 3, failedRounds: 3, playedMs: 3000 })]);
+    expect(events.some((e) => e.k === 'win')).toBe(false);
+    // terminal: nothing moves, no more events, inputs are rejected
+    const n = events.length;
+    const blip = { ...eng.blip };
+    const tickCount = eng.tickCount;
+    ticks(eng, 500);
+    expect(eng.blip).toEqual(blip);
+    expect(eng.tickCount).toBe(tickCount);
+    expect(events).toHaveLength(n);
+    expect(eng.down('X', 'A')).toEqual({ accepted: false, reason: 'not_playing' });
+    const view = eng.viewFor('X');
+    expect(view).toMatchObject({ status: 'lost', round: 3, rounds_total: 3, ring: 0, time_left_s: 0 });
+  });
+
+  it('round 3 gets the same fresh start as round 2 (new layout, new countdown)', () => {
+    const { eng, events } = mk(failFast, 9);
+    ticks(eng, 119); // last play tick of round 1 not yet processed
+    expect(eng.round).toBe(1);
+    ticks(eng, 1);
+    expect(eng.round).toBe(2);
+    expect(eng.phase).toBe('countdown');
+    expect(eng.viewFor('X')).toMatchObject({ round: 2, rounds_total: 3, time_left_s: 1, countdown_s: 3 });
+    const starts = events.filter((e): e is Extract<EngineEvent, { k: 'round_start' }> => e.k === 'round_start');
+    expect(starts[1]?.square).not.toEqual(starts[0]?.square);
+  });
+
+  it('a win in any round ends the match as a win, with the failed rounds before it', () => {
+    // 10 s rounds and a 1 s grip so a win is reachable after one failed round
+    const { eng, events } = mk({ round: { countdownMs: 0, limitMs: 10_000 }, capture: { holdToWinMs: 1000 } }, 9);
+    ticks(eng, 10 * 30 + 1); // round 1 fails
+    expect(eng.round).toBe(2);
+    eng.square = { x: 50, y: 50 };
+    eng.blip.x = 50;
+    eng.blip.y = 50;
+    ticks(eng, 30);
+    expect(eng.phase).toBe('won');
+    expect(events.find((e) => e.k === 'win')).toMatchObject({ round: 2, failedRounds: 1 });
+    expect(events.some((e) => e.k === 'lost')).toBe(false);
+    ticks(eng, 1000);
+    expect(eng.round).toBe(2);
+  });
+
+  it('maxRounds=1 loses on the first failure', () => {
+    const { eng } = mk({ round: { countdownMs: 0, limitMs: 500, maxRounds: 1 } }, 2);
+    ticks(eng, 15);
+    expect(eng.phase).toBe('lost');
+    expect(eng.round).toBe(1);
+  });
+
+  it('turn-paced matches lose the same way (countdown + 3 rounds of game time)', () => {
+    const { eng, events } = mk({ round: { countdownMs: 3000, limitMs: 2000 } }, 6, 'turn');
+    let n = 0;
+    while (eng.phase !== 'lost' && n++ < 500) eng.simulateAction('X', 'A', 300);
+    expect(eng.phase).toBe('lost');
+    expect(eng.round).toBe(3);
+    expect(events.filter((e) => e.k === 'round_start')).toHaveLength(3);
+    expect(events.filter((e) => e.k === 'lost')).toHaveLength(1);
+    // actions after the end do nothing
+    const t = eng.tickCount;
+    expect(eng.simulateAction('Y', 'B', 300)).toEqual({ accepted: false, reason: 'not_playing' });
+    expect(eng.tickCount).toBe(t);
+  });
+
+  it('replays a lost match deterministically and stops at the loss (real-time)', () => {
+    const a = mk({ ...failFast, blip: { speed: 12 } }, 17);
+    // some inputs in each round so the replay has something to apply
+    for (let i = 0; i < 3 * 120 + 50 && a.eng.phase !== 'lost'; i++) {
+      if (i % 40 === 5) a.eng.down(i % 80 === 5 ? 'X' : 'Y', 'A');
+      if (i % 40 === 20) a.eng.up(i % 80 === 20 ? 'X' : 'Y', 'A');
+      a.eng.tick();
+    }
+    expect(a.eng.phase).toBe('lost');
+    const rep = new Replayer({ seed: 17, pace: 'realtime', config: a.cfg }, a.events, a.eng.tickCount);
+    rep.runToEnd();
+    expect(rep.engine.phase).toBe('lost');
+    expect(rep.finished).toBe(true);
+    expect(rep.engine.tickCount).toBe(a.eng.tickCount);
+    expect(rep.events).toEqual(a.events);
+    rep.step();
+    expect(rep.engine.tickCount).toBe(a.eng.tickCount);
+    // and without an explicit end tick
+    const rep2 = new Replayer({ seed: 17, pace: 'realtime', config: a.cfg }, a.events);
+    rep2.runToEnd();
+    expect(rep2.engine.phase).toBe('lost');
+    expect(rep2.events).toEqual(a.events);
+  });
+
+  it('replays a lost match deterministically (turn-paced)', () => {
+    const a = mk({ round: { countdownMs: 3000, limitMs: 2000 }, blip: { speed: 12 } }, 23, 'turn');
+    let i = 0;
+    while (a.eng.phase !== 'lost' && i++ < 500) a.eng.simulateAction(i % 2 ? 'X' : 'Y', i % 3 ? 'A' : 'B', 200 + (i % 5) * 100);
+    const rep = new Replayer({ seed: 23, pace: 'turn', config: a.cfg }, a.events);
+    rep.runToEnd();
+    expect(rep.engine.phase).toBe('lost');
     expect(rep.events).toEqual(a.events);
   });
 });
@@ -415,7 +538,7 @@ describe('equivalence: what players can perceive', () => {
       const json = JSON.stringify(eng.viewFor(seat));
       expect(json).not.toMatch(/target|axis|goal|velocity|mapping|heading|seat/i);
       expect(Object.keys(eng.viewFor(seat)).sort()).toEqual(
-        ['arena', 'border_glow', 'countdown_s', 'dot', 'floor', 'inputs', 'ring', 'square', 'status', 'time_left_s'].sort(),
+        ['arena', 'border_glow', 'countdown_s', 'dot', 'floor', 'inputs', 'ring', 'round', 'rounds_total', 'square', 'status', 'time_left_s'].sort(),
       );
     }
     // X and Y see the same world (seat-agnostic view)

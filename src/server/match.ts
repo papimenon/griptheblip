@@ -313,16 +313,21 @@ export class Match {
   }
 
   private checkEnd(): void {
-    if (this.engine?.phase === 'won' && this.status === 'running') this.finish('win');
+    if (this.status !== 'running') return;
+    if (this.engine?.phase === 'won') this.finish('win');
+    else if (this.engine?.phase === 'lost') this.finish('lost');
   }
 
-  private finish(kind: 'win' | 'abandoned'): void {
+  private finish(kind: 'win' | 'lost' | 'abandoned'): void {
     this.stopLoop();
     this.status = 'ended';
     this.endedAt = this.clock.now();
     const eng = this.engine;
     this.result = {
       result: kind,
+      round: eng?.round ?? 0,
+      roundsTotal: this.cfg.round.maxRounds,
+      playedMs: eng?.playedMs ?? 0,
       timeToWinMs: kind === 'win' && eng ? eng.timeToWinMs : 0,
       roundTimeMs: kind === 'win' && eng ? eng.roundTimeMs : 0,
       failedRounds: eng?.failedRounds ?? 0,
@@ -376,7 +381,14 @@ export class Match {
         this.addMarker(`Grip lost at ${(e.heldMs / 1000).toFixed(1)} s`);
         break;
       case 'round_fail':
-        this.addMarker(`Round failed (${e.failedRounds} failed). Layout and A/B mapping re-randomized`);
+        this.addMarker(
+          e.round >= this.cfg.round.maxRounds
+            ? `Round ${e.round} failed`
+            : `Round ${e.round} failed. Next round: layout and A/B mapping re-randomized`,
+        );
+        break;
+      case 'lost':
+        this.addMarker(`Match lost: all ${e.roundsPlayed} rounds failed`);
         break;
       case 'win':
         this.addMarker(`Grip held — win in ${(e.timeToWinMs / 1000).toFixed(1)} s of play`);

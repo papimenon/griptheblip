@@ -98,7 +98,9 @@ export class AgentService {
         ? {
             result: {
               outcome: match.result.result,
-              time_to_win_s: match.result.timeToWinMs / 1000,
+              ...(match.result.result === 'win' ? { time_to_win_s: match.result.timeToWinMs / 1000 } : {}),
+              rounds_played: match.result.round,
+              rounds_total: match.result.roundsTotal,
               failed_rounds: match.result.failedRounds,
             },
           }

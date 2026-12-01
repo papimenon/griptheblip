@@ -1,6 +1,6 @@
 export type Seat = 'X' | 'Y';
 export type InputName = 'A' | 'B';
-export type Phase = 'countdown' | 'playing' | 'won';
+export type Phase = 'countdown' | 'playing' | 'won' | 'lost';
 export type Pace = 'realtime' | 'turn';
 export type PaceChoice = Pace | 'auto';
 export type FloorView = 'you' | 'partner' | 'free';
@@ -16,12 +16,14 @@ export interface PlayerView {
   floor: FloorView;
   inputs: InputName[];
   time_left_s: number;
+  /** current round (1-based) and the most rounds a match can have */
+  round: number;
+  rounds_total: number;
   countdown_s: number;
 }
 
 export interface SpectatorView extends Omit<PlayerView, 'floor' | 'inputs'> {
   floor: Seat | 'free';
-  round: number;
   failedRounds: number;
 }
 
@@ -42,7 +44,13 @@ export interface ChatEntrySpectator {
 }
 
 export interface MatchResult {
-  result: 'win' | 'abandoned';
+  /** win: gripped in some round; lost: every round failed; abandoned: ended early */
+  result: 'win' | 'lost' | 'abandoned';
+  /** round reached (the winning round for a win, the last one for a loss) */
+  round: number;
+  roundsTotal: number;
+  /** total game time played across rounds (excludes countdowns) */
+  playedMs: number;
   timeToWinMs: number;
   roundTimeMs: number;
   failedRounds: number;
@@ -63,6 +71,7 @@ export type EngineEvent =
   | { k: 'grip_start'; tick: number; round: number }
   | { k: 'grip_end'; tick: number; round: number; heldMs: number }
   | { k: 'round_fail'; tick: number; round: number; failedRounds: number }
+  | { k: 'lost'; tick: number; round: number; failedRounds: number; roundsPlayed: number; playedMs: number }
   | { k: 'win'; tick: number; round: number; timeToWinMs: number; roundTimeMs: number; failedRounds: number };
 
 /** direction (+1/-1) each input moves the square, per seat. */

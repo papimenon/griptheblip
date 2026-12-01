@@ -253,7 +253,7 @@ describe('agent HTTP API', () => {
 
     const obs = (await (await call('observe', { agent_id: a, match_id: m.matchId })).json()) as Record<string, unknown>;
     expect(Object.keys(obs).sort()).toEqual(
-      ['arena', 'border_glow', 'chat', 'countdown_s', 'dot', 'floor', 'inputs', 'ring', 'square', 'status', 'time_left_s'].sort(),
+      ['arena', 'border_glow', 'chat', 'countdown_s', 'dot', 'floor', 'inputs', 'ring', 'round', 'rounds_total', 'square', 'status', 'time_left_s'].sort(),
     );
     expect(obs.inputs).toEqual(['A', 'B']);
     expect(obs.floor).toBe('free');
@@ -380,4 +380,89 @@ describe('MCP endpoint (streamable HTTP)', () => {
     expect(bad.isError).toBe(true);
     await c.close();
   }, 120_000);
+});
+
+describe('losing: all three rounds fail', () => {
+  /** a square too small to ever contain the blip, so no one can win */
+  const hopeless = (extra: object = {}) => ({ square: { size: 3 }, ...extra });
+
+  it('real-time: two WebSocket players and a spectator all see round 1..3 and then a loss', async () => {
+    const m = app.manager.create({ pace: 'realtime', overrides: hopeless({ round: { countdownMs: 300, limitMs: 1000 } }) });
+    const a = await WsPlayer.connect(app.url, m.joinCode, 'player', 'Ann');
+    const b = await WsPlayer.connect(app.url, m.joinCode, 'player', 'Bea');
+    const spec = await WsPlayer.connect(app.url, m.spectatorToken, 'spectator', 'Sam');
+    await Promise.all([a, b, spec].map((c) => c.waitFor((x) => x.t === 'ended', 20_000)));
+    for (const c of [a, b, spec]) {
+      const ended = c.msgs.find((x) => x.t === 'ended') as Extract<ServerMsg, { t: 'ended' }>;
+      expect(ended.result).toMatchObject({ result: 'lost', round: 3, roundsTotal: 3, failedRounds: 3, timeToWinMs: 0 });
+      expect(ended.result.replay).toContain(m.id);
+    }
+    const roundsSeen = (c: WsPlayer) =>
+      new Set(c.msgs.flatMap((x) => (x.t === 'state' || x.t === 'sstate' ? [x.view.round] : [])));
+    expect(roundsSeen(a)).toEqual(new Set([1, 2, 3]));
+    expect(roundsSeen(spec)).toEqual(new Set([1, 2, 3]));
+    expect(a.view?.status).toBe('lost');
+    const markers = spec.msgs.filter((x): x is Extract<ServerMsg, { t: 'marker' }> => x.t === 'marker').map((x) => x.text);
+    expect(markers).toContain('Match lost: all 3 rounds failed');
+    // log + replay
+    const { events } = (await (await fetch(`${app.url}/api/matches/${m.id}/log`)).json()) as { events: ({ k: string } & Record<string, unknown>)[] };
+    expect(events.find((e) => e.k === 'end')).toMatchObject({ result: 'lost', round: 3 });
+    const meta = events.find((e) => e.k === 'meta') as unknown as { seed: number; config: never };
+    const end = events.find((e) => e.k === 'end') as unknown as { tick: number };
+    const engineEvents = events.filter((e) => 'tick' in e && e.k !== 'chat' && e.k !== 'end') as unknown as EngineEvent[];
+    const rep = new Replayer({ seed: meta.seed, pace: 'realtime', config: meta.config }, engineEvents, end.tick);
+    rep.runToEnd();
+    expect(rep.engine.phase).toBe('lost');
+    expect(rep.events).toEqual(engineEvents);
+    for (const c of [a, b, spec]) c.close();
+  }, 60_000);
+
+  it('turn-paced: two HTTP bots finish with a loss instead of hanging', async () => {
+    const m = app.manager.create({ overrides: hopeless({ round: { limitMs: 4000 } }) });
+    const [r1, r2] = await Promise.all([
+      runBot({ baseUrl: app.url, apiKey: KEY, name: 'L1', code: m.joinCode, maxSeconds: 60 }),
+      runBot({ baseUrl: app.url, apiKey: KEY, name: 'L2', code: m.joinCode, maxSeconds: 60 }),
+    ]);
+    for (const r of [r1, r2]) expect(r).toMatchObject({ outcome: 'lost', roundsPlayed: 3, failedRounds: 3 });
+    // observe after the end reports the loss
+    const obs = (await (await fetch(app.url + '/api/agent/observe', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${KEY}` },
+      body: JSON.stringify({ agent_id: r1.agentId, match_id: m.id }),
+    })).json()) as Record<string, any>;
+    expect(obs).toMatchObject({ status: 'lost', round: 3, rounds_total: 3, result: { outcome: 'lost', rounds_played: 3, rounds_total: 3, failed_rounds: 3 } });
+    expect(obs.result.time_to_win_s).toBeUndefined();
+    const { events } = (await (await fetch(`${app.url}/api/matches/${m.id}/log`)).json()) as { events: ({ k: string } & Record<string, unknown>)[] };
+    const meta = events.find((e) => e.k === 'meta') as unknown as { seed: number; config: never };
+    const engineEvents = events.filter((e) => 'tick' in e && e.k !== 'chat' && e.k !== 'end') as unknown as EngineEvent[];
+    expect(engineEvents.filter((e) => e.k === 'round_start')).toHaveLength(3);
+    const rep = new Replayer({ seed: meta.seed, pace: 'turn', config: meta.config }, engineEvents);
+    rep.runToEnd();
+    expect(rep.engine.phase).toBe('lost');
+    expect(rep.events).toEqual(engineEvents);
+  }, 90_000);
+
+  it('wait_for_update reports match_ended with the loss result', async () => {
+    const m = app.manager.create({ overrides: hopeless({ round: { limitMs: 2000 } }) });
+    const call = (tool: string, body: object) =>
+      post(`/api/agent/${tool}`, body, { authorization: `Bearer ${KEY}` }).then((r) => r.json() as Promise<Record<string, any>>);
+    const reg = async (n: string) => (await call('register_agent', { display_name: n })).agent_id as string;
+    const [a, b] = [await reg('W1'), await reg('W2')];
+    await call('join_match', { agent_id: a, join_code: m.joinCode });
+    await call('join_match', { agent_id: b, join_code: m.joinCode });
+    // B plays out the clock (every action, including rejected ones, burns game time) ...
+    const driver = (async () => {
+      for (let i = 0; i < 300; i++) {
+        const r = await call('press', { agent_id: b, match_id: m.id, input: 'A', duration_ms: 500 });
+        if (r.snapshot?.status === 'lost') return;
+        await sleep(210);
+      }
+    })();
+    // ... while A just listens
+    let last: Record<string, any> = {};
+    for (let i = 0; i < 100 && last.update !== 'match_ended'; i++) last = await call('wait_for_update', { agent_id: a, match_id: m.id, timeout_s: 5 });
+    await driver;
+    expect(last.update).toBe('match_ended');
+    expect(last.snapshot).toMatchObject({ status: 'lost', result: { outcome: 'lost', rounds_played: 3, failed_rounds: 3 } });
+  }, 90_000);
 });
