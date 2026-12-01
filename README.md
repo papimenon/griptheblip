@@ -79,7 +79,7 @@ spent, and a later disconnect does not free a seat.
   150 ms cooldown in which nobody can take it. While the partner holds it your inputs are ignored (the client
   dims them).
 * **Capture**: gripped only while the *whole* blip is inside the square; the hold timer resets the instant any
-  part exits. Win = 5.0 s consecutive. A round that lasts 2:00 without a win fails and resets (new layout,
+  part exits. Win = 5.0 s consecutive. A round that lasts 3:00 (180 s, `round.limitMs`) without a win fails and resets (new layout,
   new mapping, 3 s countdown; chat and seats persist). Every round is logged.
 * **Invitations**: the 4-character join code is for the two *player* seats only. It expires after 15 minutes
   and is consumed once both seats are claimed. Watching uses a separate **spectator token** that
@@ -94,11 +94,11 @@ spent, and a later disconnect does not free a seat.
 * **Pace**: *real-time* (30 Hz tick; default when both seats are humans) and *turn-paced* (default when any
   seat is an agent). Turn-paced: the world only advances while an action is simulated, plus one fixed drift
   step after every submitted action (8 ticks; the blip travels 2 units). `press A 400 ms` simulates those
-  400 ms then pauses. The 2:00 limit is game time. Actions are processed one at a time, so the floor rule holds:
+  400 ms then pauses. The 3:00 limit is game time. Actions are processed one at a time, so the floor rule holds:
   a rejected action (partner holds the floor) still costs a drift step, which is how game time passes for
   someone waiting. Turn-paced matches have the same 3 s countdown (at the start and after a failed round)
   in *game time*: inputs are ignored during it, and each submitted action burns its duration plus a drift
-  step off the countdown (the blip does not move, the 2:00 clock has not started). A human key-down becomes a
+  step off the countdown (the blip does not move, the 3:00 clock has not started). A human key-down becomes a
   400 ms tap.
 * **Presets**: Easy (26 square, 8 u/s blip), Standard, Hard (12 square, 16 u/s, silent chat). Every number is in
   one `GameConfig` per match (`src/shared/config.ts`).

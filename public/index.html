@@ -70,11 +70,18 @@
   </section>
 
   <section id="game" class="hidden">
-    <div>
-      <div class="hud"><span class="banner" id="banner"></span><span id="clock"></span></div>
+    <div class="board">
+      <div class="hud"><span class="banner" id="banner"></span></div>
+      <div class="clockbar" id="clockbar">
+        <span class="clock-label">Time left</span>
+        <span class="clock" id="clock" role="timer">3:00</span>
+      </div>
       <div class="arena-wrap" id="arena-wrap">
         <canvas id="arena" width="800" height="800"></canvas>
-        <div class="overlay hidden" id="countdown"></div>
+        <div class="overlay hidden" id="countdown">
+          <div class="cd-label" id="cd-label">Get ready</div>
+          <div class="cd-num" id="cd-num">3</div>
+        </div>
       </div>
       <div class="pads" id="pads">
         <button class="pad" id="pad-A" data-input="A">A</button>

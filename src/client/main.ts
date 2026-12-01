@@ -9,6 +9,7 @@ import type {
   SpectatorView,
 } from '../shared/types';
 import { Sound } from './audio';
+import { clockLevel, formatClock } from './clock';
 import { RingSmoother, drawArena } from './render';
 
 const $ = <T extends HTMLElement>(id: string): T => {
@@ -28,6 +29,7 @@ let ws: WebSocket | null = null;
 let role: 'player' | 'spectator' = 'player';
 let chatOn = true;
 let lastView: PlayerView | SpectatorView | null = null;
+let sawPlaying = false;
 let joinCode = '';
 let ended = false;
 
@@ -202,13 +204,29 @@ function setupGameScreen(message: string): void {
 function onView(v: PlayerView | SpectatorView): void {
   lastView = v;
   if (role === 'player' && !ended && !$('waiting').classList.contains('hidden')) show('game');
+  if (v.status === 'playing') sawPlaying = true;
   const cd = $('countdown');
   cd.classList.toggle('hidden', v.status !== 'countdown');
-  if (v.status === 'countdown') cd.textContent = String(Math.max(1, Math.ceil(v.countdown_s)));
+  if (v.status === 'countdown') {
+    // big centred 3-2-1 over the arena: at the start and again after a failed round
+    const n = String(Math.max(1, Math.ceil(v.countdown_s)));
+    const num = $('cd-num');
+    if (num.textContent !== n || !num.classList.contains('tick')) {
+      num.textContent = n;
+      num.classList.remove('tick');
+      void num.offsetWidth; // restart the pop animation
+      num.classList.add('tick');
+    }
+    $('cd-label').textContent = sawPlaying ? "Time's up — new round" : 'Get ready';
+  } else {
+    $('cd-num').classList.remove('tick');
+  }
   $('arena-wrap').classList.toggle('glow', v.border_glow);
-  const m = Math.floor(v.time_left_s / 60);
-  const s = Math.floor(v.time_left_s % 60);
-  $('clock').textContent = `${m}:${String(s).padStart(2, '0')}`;
+  $('clock').textContent = formatClock(v.time_left_s);
+  const level = clockLevel(v.time_left_s, v.status);
+  const bar = $('clockbar');
+  bar.classList.toggle('warn', level === 'warn');
+  bar.classList.toggle('crit', level === 'crit');
   if ('inputs' in v) {
     $('pad-A').classList.toggle('dim', v.floor === 'partner');
     $('pad-B').classList.toggle('dim', v.floor === 'partner');

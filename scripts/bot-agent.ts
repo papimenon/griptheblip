@@ -66,7 +66,7 @@ export async function runBot(o: BotOptions): Promise<BotResult> {
   log(`${o.name}: joined ${matchId} (${joined.message}) chat=${joined.chat}`);
 
   const solver = new Solver();
-  const deadline = Date.now() + (o.maxSeconds ?? 120) * 1000;
+  const deadline = Date.now() + (o.maxSeconds ?? 300) * 1000;
   let presses = 0;
   let greeted = joined.chat !== 'on';
   let lastAction = 'start';

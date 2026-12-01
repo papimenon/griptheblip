@@ -165,21 +165,23 @@ describe('capture, win, fail', () => {
     expect(eng.phase).toBe('won');
   });
 
-  it('fails the round at 2:00 and resets: new layout, countdown, chat-independent seats, round counter', () => {
+  it('fails the round at 3:00 and resets: new layout, countdown, chat-independent seats, round counter', () => {
     const { eng, events } = mk({ round: { countdownMs: 3000 } });
     ticks(eng, 90);
     eng.square = { x: 10, y: 10 };
     eng.blip.x = 90;
     eng.blip.y = 90;
     const before = { ...eng.square };
-    ticks(eng, 3600 - 1);
+    const limitTicks = Math.round((eng.cfg.round.limitMs / 1000) * eng.cfg.tickHz); // 180 s * 30 Hz
+    expect(limitTicks).toBe(5400);
+    ticks(eng, limitTicks - 1);
     expect(eng.round).toBe(1);
     expect(eng.viewFor('X').time_left_s).toBeCloseTo(0.0, 1);
     ticks(eng, 1);
     expect(eng.round).toBe(2);
     expect(eng.failedRounds).toBe(1);
     expect(eng.phase).toBe('countdown');
-    expect(eng.viewFor('X').time_left_s).toBe(120);
+    expect(eng.viewFor('X').time_left_s).toBe(eng.cfg.round.limitMs / 1000);
     expect(eng.square).not.toEqual(before);
     expect(kinds(events)).toContain('round_fail');
     expect(events.filter((e) => e.k === 'round_start')).toHaveLength(2);
@@ -230,11 +232,12 @@ describe('blip motion', () => {
       // keep the round from failing and resetting the layout mid-measurement
       if (eng.round > 1) break;
     }
-    // limit=120s per round => stop after first round
-    const secs = eng.roundTicks / 30 || 120;
+    // the round limit comes from config (180 s): measured until the first round ends
+    const roundSecs = eng.cfg.round.limitMs / 1000;
+    const secs = eng.roundTicks / 30 || roundSecs;
     expect(maxStep).toBeLessThan(12 * 1.3 * (1 / 30) + 1e-6);
-    expect(dist / 120).toBeGreaterThan(9);
-    expect(dist / 120).toBeLessThan(15);
+    expect(dist / roundSecs).toBeGreaterThan(9);
+    expect(dist / roundSecs).toBeLessThan(15);
     expect(secs).toBeGreaterThan(0);
   });
 
@@ -350,7 +353,7 @@ describe('turn-paced simulation', () => {
     expect(eng.simulateAction('Y', 'B', 100).accepted).toBe(true);
   });
 
-  it('the 2:00 limit is game time; a fail resets the round and starts a new 3 s countdown', () => {
+  it('the 3:00 limit is game time; a fail resets the round and starts a new 3 s countdown', () => {
     const { eng } = mk({ round: { countdownMs: 3000 } }, 4, 'turn');
     expect(eng.phase).toBe('countdown'); // the start of a turn-paced match has a countdown too
     const burn = () => {
@@ -366,7 +369,7 @@ describe('turn-paced simulation', () => {
     expect(eng.failedRounds).toBe(1);
     expect(eng.round).toBe(2);
     expect(eng.phase).toBe('countdown');
-    expect(eng.viewFor('X').time_left_s).toBe(120);
+    expect(eng.viewFor('X').time_left_s).toBe(180);
     expect(eng.viewFor('X').countdown_s).toBeGreaterThan(0);
     burn();
     expect(eng.phase).toBe('playing');
@@ -390,8 +393,8 @@ describe('turn-paced simulation', () => {
     expect(eng.tickCount - t0).toBe(90); // stops exactly when the countdown ends
     expect({ x: eng.blip.x, y: eng.blip.y }).toEqual(blip0);
     expect(eng.square).toEqual(sq0);
-    expect(eng.roundTicks).toBe(0); // the 2:00 clock has not started
-    expect(eng.viewFor('X').time_left_s).toBe(120);
+    expect(eng.roundTicks).toBe(0); // the 3:00 clock has not started
+    expect(eng.viewFor('X').time_left_s).toBe(180);
   });
 
   it('turn-paced countdown replays deterministically', () => {
@@ -423,6 +426,16 @@ describe('equivalence: what players can perceive', () => {
 });
 
 describe('presets', () => {
+  it('every preset plays 3-minute rounds, set in one config value', () => {
+    for (const p of ['easy', 'standard', 'hard'] as const) {
+      const c = buildConfig(p);
+      expect(c.round.limitMs).toBe(180_000);
+      expect(c.round.countdownMs).toBe(3000);
+    }
+    const eng = new Engine(buildConfig('hard', { round: { countdownMs: 0 } }), 1, 'realtime');
+    expect(eng.viewFor('X').time_left_s).toBe(180);
+  });
+
   it('Easy has a bigger square and slower blip; Hard smaller/faster/silent chat', () => {
     const e = buildConfig('easy');
     const s = buildConfig('standard');
