@@ -284,12 +284,8 @@ function addMarker(text: string, at: number): void {
   const p = document.createElement('p');
   p.className = 'marker';
   p.textContent = `[${at}s] ${text}`;
+  // game events live only in the separate 'Game events' panel, never in the chat log
   appendMessage(p, $('events-log'));
-  // also interleave in chat so spectators see context in order
-  if (!$('chat-card').classList.contains('hidden')) {
-    const q = p.cloneNode(true) as HTMLElement;
-    appendMessage(q);
-  }
 }
 
 log().addEventListener('scroll', () => {
