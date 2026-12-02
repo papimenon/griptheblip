@@ -1,5 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
-import { spawnCliRunner } from './cli';
+import { CLAUDE_ENV, spawnCliRunner } from './cli';
 import { defaultCodexRunner } from './codex';
 import { actionProtocol, type ToolDef } from './prompt';
 
@@ -178,6 +178,7 @@ export function defaultCliRunner(model?: string, bin = process.env.GTB_CLAUDE_BI
   return spawnCliRunner({
     label: 'claude',
     bin,
+    env: CLAUDE_ENV,
     argv: (_prompt, system) => buildCliArgs(system, model),
     stdin: (prompt) => prompt,
     parse: parseClaudeOutput,
@@ -215,7 +216,22 @@ export function pickProvider(requested?: string, env: NodeJS.ProcessEnv = proces
   return env.ANTHROPIC_API_KEY ? 'anthropic' : 'claude-cli';
 }
 
-export function createBackend(provider: Provider, model?: string): ModelBackend {
+export const CODEX_OPT_IN_FLAG = '--allow-codex-file-access';
+export const CODEX_OPT_IN_ENV = 'GTB_ALLOW_CODEX_TOOLS';
+export const CODEX_RISK_MESSAGE = `codex-cli refused to start. The codex CLI runs with its own built-in tool runtime, and this version cannot prove that runtime has no access to files. Model-run commands could read files that your OS user can read and could leak them through the chat (a partner's message can try to steer it). Mitigations are applied (see README, "codex-cli: what is and is not contained"), but they are not a guarantee. If you accept that risk, run it as a dedicated OS user or in a container/VM, and pass ${CODEX_OPT_IN_FLAG} or set ${CODEX_OPT_IN_ENV}=1.`;
+
+export function codexAllowed(flag: boolean | string | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  return flag === true || env[CODEX_OPT_IN_ENV] === '1';
+}
+
+/** Throws unless codex-cli has the explicit opt-in. Call early (before creating a match) and again in createBackend. */
+export function assertProviderAllowed(provider: Provider, allowCodex: boolean): void {
+  if (provider === 'codex-cli' && !allowCodex) throw new Error(CODEX_RISK_MESSAGE);
+}
+
+/** codex-cli only starts with the explicit opt-in (`allowCodex`, from the flag or GTB_ALLOW_CODEX_TOOLS=1). */
+export function createBackend(provider: Provider, model?: string, allowCodex: boolean = codexAllowed(false)): ModelBackend {
+  assertProviderAllowed(provider, allowCodex);
   if (provider === 'anthropic') return new AnthropicModel(model ?? DEFAULT_ANTHROPIC_MODEL);
   if (provider === 'codex-cli') return new CodexCliModel(defaultCodexRunner(model), model);
   return new ClaudeCliModel(defaultCliRunner(model), model);

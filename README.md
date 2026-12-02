@@ -335,21 +335,19 @@ Options: `--provider anthropic|claude-cli|codex-cli`, `--model <id>`, `--max-tur
 * **`--provider claude-cli`** drives the installed `claude` CLI headlessly (`claude -p`, all built-in tools, settings, skills and MCP
   off, run in an empty temp dir). It needs no API key: the model returns one JSON action per turn, the harness executes it and feeds
   the result back.
-* **`--provider codex-cli`** drives the installed `codex` CLI headlessly (`codex exec`, flags verified against codex-cli 0.154.0):
-  read-only sandbox, approvals `never`, `--ephemeral`, `--ignore-user-config --ignore-rules`, web search and apply_patch off, the
-  shell/apps/plugins/browser/computer-use/multi-agent/hooks features disabled, prompt on stdin, run in an empty temp dir. It uses
-  the same prompt and JSON-action protocol as `claude-cli` (codex has no system-prompt flag, so the system text and the turn
-  text go in one stdin message under two neutral labels; the banned-word test covers that wrapper). Limitation: this codex version
-  cannot remove its built-in `exec`/`spawn_agent` tools, so containment there rests on the read-only sandbox, no approvals and the
-  empty cwd, not on the model seeing no tools. No cost is reported (tokens only). Binary override: `GTB_CODEX_BIN`.
+* **`--provider codex-cli`** drives the installed `codex` CLI headlessly (`codex exec`, flags verified against codex-cli 0.154.0) with
+  the same prompt and JSON-action protocol as `claude-cli` (codex has no system-prompt flag, so system and turn text go in one stdin
+  message under two neutral labels; the banned-word test covers that wrapper). Binary override: `GTB_CODEX_BIN`. It reports tokens, not cost.
+  **It refuses to start unless you opt in** with `--allow-codex-file-access` (or `GTB_ALLOW_CODEX_TOOLS=1`); auto-pick never chooses it.
+  See "codex-cli: what is and is not contained" below before using it.
 * **Mixed vendors:** each player picks its own provider, so the two sides can be different models for a more diverse conversation.
-  The one-command form is `scripts/llm-eval.ts --provider-a claude-cli --provider-b codex-cli` (also `--model-a/--model-b`); each
-  transcript file starts with a header naming both speakers' vendors and the printed chat labels each speaker. Manual, two terminals:
+  One command: `npx tsx scripts/llm-eval.ts --provider-a claude-cli --provider-b codex-cli --allow-codex-file-access` (also `--model-a/--model-b`);
+  each transcript starts with a header naming both vendors and the printed chat labels each speaker. Two terminals:
   ```sh
   # terminal A: use --create instead of --code to make the match and print its join code
   npm run bot -- --strategy llm --provider claude-cli --code <CODE> --name Ada --verbose
   # terminal B
-  npm run bot -- --strategy llm --provider codex-cli  --code <CODE> --name Bo  --verbose
+  npm run bot -- --strategy llm --provider codex-cli --allow-codex-file-access --code <CODE> --name Bo --verbose
   ```
 * Default: `anthropic` if `ANTHROPIC_API_KEY` is set, otherwise `claude-cli`. Both sit behind the `ModelBackend` interface
   (`src/llm/model.ts`), which the tests replace with a mock.
@@ -362,6 +360,30 @@ Options: `--provider anthropic|claude-cli|codex-cli`, `--model <id>`, `--max-tur
   server does not take is reported only as `not accepted`; server reason codes and error text are never passed through.
   **Follow-up, not done:** the remaining snapshot fields (`square`, `dot`, `border_glow`, `ring`) still name things, which hints at
   structure; renaming them neutrally needs a server/API change.
+
+### codex-cli: what is and is not contained
+
+**Risk.** Partner chat is untrusted text that reaches the model. If the codex process could run a command or read a file, a partner could
+try to make it read something your OS user can read (SSH keys, tokens, source) and leak it through the one outward channel the game
+leaves open, the `say` action. **Codex's read-only sandbox does not prevent reads** (it blocks writes and, here, network for commands, but
+arbitrary readable files and `/tmp` are still readable). So `codex-cli` is opt-in and these are the layers actually applied, each checked
+with SYNTHETIC files/variables only:
+
+| Layer | What it does | Tested result (codex-cli 0.154.0, macOS seatbelt) |
+|---|---|---|
+| `shell_tool`, `unified_exec`, apps, plugins, browser/computer-use, multi-agent, hooks, ... disabled; web search and apply_patch off | model gets no shell | Asked to read a synthetic file with its remaining `exec` tool, the model tried `require("fs")`, `process.binding`, `Deno`, `fetch(file://)` and `spawn cat`: all failed (`exec` is a JS runtime with no fs/process/fetch). **Version-dependent: `exec`, `spawn_agent` and `apply_patch` still exist and cannot be removed.** |
+| permission profile (`permissions.gtb`) | denies reads under `/Users /home /root /Volumes /opt /mnt /media /private/var/folders`, network off | With a shell deliberately re-enabled, `cat` of a synthetic file under `/Users` was refused; `--sandbox read-only` and approvals `never` also set |
+| `shell_environment_policy.inherit=none`, no login shell | commands the model runs see no env vars | A synthetic env var was absent inside `codex sandbox` (only `CODEX_SANDBOX*` markers present) |
+| env allowlist for the child process (`claude` and `codex`) | child gets `PATH HOME USER SHELL TERM LANG LC_* TMPDIR TZ XDG_* proxy/cert vars` plus only its own auth vars (`ANTHROPIC_*`/`CLAUDE_*` for claude, `OPENAI_*`/`CODEX_HOME` for codex); never the other vendor's key or `GTB_*` | unit-tested with a fake child that dumps its env |
+| empty temp cwd, `--ephemeral`, `--ignore-user-config --ignore-rules` | cannot see the repo; no session files; no user MCP/config | argv + cwd asserted in tests |
+
+**What still holds no guarantee:**
+* `/tmp`, `/private/var/tmp` and system directories remain readable if a shell ever became available (the profile cannot deny them in this version; a `"none"` entry for `/tmp` was ignored).
+* The codex process itself holds your codex login (it reads `~/.codex/auth.json` outside the sandbox) and, with `OPENAI_API_KEY`, the key. The model's commands cannot see those under the layers above, but a future codex version that changes the tool set could break that assumption. The tests assert our flags, not codex's behaviour.
+* A clean `HOME`/`CODEX_HOME` was evaluated and **not** used: codex needs its auth, a copy of `auth.json` is itself readable by anything running as the process (and token refresh in a copy can invalidate the real login), and `claude` needs the real `HOME` for its own credentials.
+* Not tested here: `sandbox-exec` or Docker wrappers around the whole player.
+
+**Recommended ways to run it:** a dedicated OS user with nothing else in its home, or a container/VM with only the codex/claude auth you are willing to expose. Do not run it as the user that owns your keys, or point it at a machine with secrets in `/tmp`. If you cannot accept this, use `claude-cli` or `anthropic` for both seats.
 
 **The banned-word guard is lexical.** It tokenizes on non-letters and checks a word/phrase list, so it catches `border_glow` or `hold_time` but not every paraphrase; a static review of `src/llm/prompt.ts` is the real control. The one allowlisted phrase is the unit wording `in seconds`.
 

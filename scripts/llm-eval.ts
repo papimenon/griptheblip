@@ -5,6 +5,7 @@
  *   npx tsx scripts/llm-eval.ts [--provider claude-cli|codex-cli|anthropic] [--model id] [--preset easy] [--seed 1]
  *                               [--provider-a claude-cli --provider-b codex-cli] [--model-a id] [--model-b id]
  *                               [--max-turns 40] [--max-seconds 600] [--verbose]
+ * codex-cli needs --allow-codex-file-access (or GTB_ALLOW_CODEX_TOOLS=1); without it the run refuses before any match is created.
  * --provider-a/-b (and --model-a/-b) override --provider/--model per player (Ada = a, Bo = b), for a mixed-vendor pair.
  * Per-player transcripts go to data/transcripts/<name>-<code>.log; each starts with a header naming both speakers' vendors.
  */
@@ -12,7 +13,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startApp } from '../src/server/app';
-import { createBackend, pickProvider } from '../src/llm/model';
+import { assertProviderAllowed, codexAllowed, createBackend, pickProvider } from '../src/llm/model';
 import { runLlmPlayer, type PlayerResult } from '../src/llm/player';
 import { openTranscript, transcriptPath } from '../src/llm/transcript';
 
@@ -36,6 +37,8 @@ async function main(): Promise<void> {
   const sides = { Ada: side('a'), Bo: side('b') };
   const label = (n: 'Ada' | 'Bo') => `${sides[n].provider}${sides[n].model ? `:${sides[n].model}` : ''}`;
   const vendors = `Ada=${label('Ada')} Bo=${label('Bo')}`;
+  const allowCodex = codexAllowed(has('allow-codex-file-access'));
+  for (const s of Object.values(sides)) assertProviderAllowed(s.provider, allowCodex); // refuse before starting a server or match
   const logDir = mkdtempSync(join(tmpdir(), 'gtb-llm-eval-'));
   const app = await startApp({ port: 0, apiKeys: ['eval-key'], publicDir: join(logDir, 'none'), logDir });
   const m = app.manager.create({ preset, seed }); // turn-paced by default (both seats are agents)
@@ -45,7 +48,7 @@ async function main(): Promise<void> {
     try {
       transcript(`# match ${m.joinCode} preset=${preset} seed=${seed}; speakers: ${vendors}; this file: ${name} (${label(name)})`);
       return runLlmPlayer({
-      model: createBackend(sides[name].provider, sides[name].model),
+      model: createBackend(sides[name].provider, sides[name].model, allowCodex),
       name,
       baseUrl: app.url,
       apiKey: 'eval-key',
