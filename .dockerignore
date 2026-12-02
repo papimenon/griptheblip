@@ -1,0 +1,17 @@
+node_modules
+dist
+data
+.git
+.github
+.vitest
+.cursor
+.claude
+test
+*.log
+.env*
+coverage
+worktrees
+transcripts
+Dockerfile
+docker-compose.yml
+deploy

@@ -1,0 +1,42 @@
+# Example manifests. Create the secret first:
+#   kubectl create secret generic gtb-keys --from-literal=GTB_API_KEYS="$(openssl rand -hex 24)"
+# Match state is in memory: replicas MUST stay at 1 (Recreate avoids two pods overlapping).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: gtb-data }
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: 1Gi } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: griptheblip }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: griptheblip } }
+  template:
+    metadata: { labels: { app: griptheblip } }
+    spec:
+      securityContext: { runAsNonRoot: true, fsGroup: 1000 }
+      containers:
+        - name: server
+          image: griptheblip:latest   # replace with your registry image
+          ports: [{ containerPort: 3000 }]
+          envFrom: [{ secretRef: { name: gtb-keys } }]
+          env: [{ name: GTB_LOG_DIR, value: /data/matches }]
+          volumeMounts: [{ name: data, mountPath: /data }]
+          readinessProbe: { httpGet: { path: /healthz, port: 3000 }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /healthz, port: 3000 }, periodSeconds: 15, failureThreshold: 3 }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: gtb-data }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: griptheblip }
+spec:
+  selector: { app: griptheblip }
+  ports: [{ port: 80, targetPort: 3000 }]
+# Ingress/LB: enable WebSocket upgrade and set idle/read timeout >= 35s (e.g. nginx
+# proxy-read-timeout: "60"); terminate TLS there.
