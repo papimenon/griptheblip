@@ -60,9 +60,13 @@ async function main(): Promise<void> {
     }
   };
   const [a, b] = await Promise.all([mk('Ada'), mk('Bo')]);
-  const log = (await (await fetch(`${app.url}/api/matches/${m.id}/log`)).json()) as { events: { k: string; at?: number; who?: string; text?: string }[] };
+  const log = (await (await fetch(`${app.url}/api/matches/${m.id}/log`)).json()) as { events: { k: string; at?: number; who?: string; name?: string; text?: string }[] };
   console.log('\n=== chat transcript (as the server logged it) ===');
-  for (const e of log.events.filter((x) => x.k === 'chat')) console.log(`[${((e.at ?? 0) / 1000).toFixed(1)}s] ${e.who ?? '?'} (${e.who === 'Ada' || e.who === 'Bo' ? label(e.who) : '?'}): ${e.text}`);
+  const nameOf = new Map(log.events.filter((x) => x.k === 'join' && x.who && x.name).map((x) => [x.who as string, x.name as string]));
+  for (const e of log.events.filter((x) => x.k === 'chat')) {
+    const n = nameOf.get(e.who ?? '');
+    console.log(`[${((e.at ?? 0) / 1000).toFixed(1)}s] ${n ?? e.who ?? '?'} (${n === 'Ada' || n === 'Bo' ? label(n) : '?'}): ${e.text}`);
+  }
   console.log('\n=== results ===');
   for (const r of [a, b]) console.log(`${r.name} (${label(r.name as 'Ada' | 'Bo')}): stopped=${r.stoppedBy} outcome=${r.outcome ?? 'n/a'} turns=${r.turns} presses=${r.presses} says=${r.says} wall=${(r.elapsedMs / 1000).toFixed(0)}s tokens=${r.inputTokens}/${r.outputTokens} cost=$${r.costUsd.toFixed(3)}`);
   console.log(`transcripts: data/transcripts/Ada-${m.joinCode}.log, data/transcripts/Bo-${m.joinCode}.log`);
