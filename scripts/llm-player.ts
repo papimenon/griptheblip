@@ -5,9 +5,11 @@
  *   npm run bot -- --strategy llm --create --name Ada            # prints the join code, then plays
  *   npm run bot -- --strategy llm --code ABCD --name Bo --verbose
  *   npx tsx scripts/llm-player.ts --code ABCD --provider claude-cli
+ *   npm run bot -- --strategy llm --provider codex-cli --code ABCD --name Bo --verbose   # a different vendor than the partner
  *
  * Options: --url --key --code | --create --preset easy|standard|hard --name
- *          --provider anthropic|claude-cli   (default: anthropic if ANTHROPIC_API_KEY is set, else claude-cli)
+ *          --provider anthropic|claude-cli|codex-cli   (default: anthropic if ANTHROPIC_API_KEY is set, else claude-cli)
+ *          --allow-codex-file-access   REQUIRED for --provider codex-cli (see README; or GTB_ALLOW_CODEX_TOOLS=1)
  *          --model <id>                      (default claude-sonnet-5-5 for anthropic; the CLI's own default otherwise)
  *          --max-turns 60  --max-seconds 300  --verbose  --transcript <file under data/transcripts>
  *
@@ -15,7 +17,7 @@
  */
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createBackend, pickProvider } from '../src/llm/model';
+import { assertProviderAllowed, codexAllowed, createBackend, pickProvider } from '../src/llm/model';
 import { runLlmPlayer, type PlayerResult } from '../src/llm/player';
 import { CODE_RE, confineTranscript, openTranscript, transcriptPath } from '../src/llm/transcript';
 import { createMatch } from './bot-agent';
@@ -45,6 +47,8 @@ export async function runLlmCli(args: Args, opts: { transcriptBase?: string } = 
   const name = String(args.name ?? `Llm-${Math.floor(Math.random() * 1000)}`);
   // validate everything that touches the filesystem before any network call (including --create)
   if (typeof args.transcript === 'string') confineTranscript(args.transcript, base);
+  const allowCodex = codexAllowed(args['allow-codex-file-access']);
+  if (args.provider === 'codex-cli') assertProviderAllowed('codex-cli', allowCodex); // before any match is created
   let code = typeof args.code === 'string' ? args.code : '';
   if (args.create) {
     const m = await createMatch(baseUrl, String(args.preset ?? 'easy'));
@@ -58,7 +62,7 @@ export async function runLlmCli(args: Args, opts: { transcriptBase?: string } = 
   const transcript = openTranscript(file, base, !!args.verbose);
   try {
     const provider = pickProvider(typeof args.provider === 'string' ? args.provider : undefined);
-    const model = createBackend(provider, typeof args.model === 'string' ? args.model : undefined);
+    const model = createBackend(provider, typeof args.model === 'string' ? args.model : undefined, allowCodex);
     console.log(`${name}: model ${model.name}; transcript ${file}${args.verbose ? '' : '  (add --verbose to print it live)'}`);
     const ac = new AbortController();
     process.once('SIGINT', () => ac.abort());
