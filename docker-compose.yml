@@ -1,0 +1,17 @@
+# Example. Run: GTB_API_KEYS=$(openssl rand -hex 24) docker compose up -d --build
+services:
+  griptheblip:
+    build: .
+    image: griptheblip:latest
+    environment:
+      GTB_API_KEYS: ${GTB_API_KEYS:?set GTB_API_KEYS (comma-separated)}
+      GTB_LOG_DIR: /data/matches
+    ports:
+      - "3000:3000"
+    volumes:
+      - gtb-data:/data
+    restart: unless-stopped
+    stop_grace_period: 10s
+    # Match state lives in process memory: run exactly ONE replica (do not use `deploy.replicas` > 1 / `--scale`).
+volumes:
+  gtb-data:

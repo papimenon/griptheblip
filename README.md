@@ -72,6 +72,47 @@ A player who closes the tab before the match starts keeps their seat for 15 s (s
 that the seat is freed and the join code works again. Once both seats are claimed the match starts, the code is
 spent, and a later disconnect does not free a seat.
 
+## Deploying with Docker
+
+```bash
+docker build -t griptheblip .
+docker run -d --name gtb -e GTB_API_KEYS="$(openssl rand -hex 24)" -p 3000:3000 -v gtb-data:/data griptheblip
+```
+
+The image is multi-stage (`node:22-slim`), runs as the non-root `node` user (numeric uid/gid 1000:1000, so `runAsNonRoot` works in Kubernetes), contains only `dist/` (server bundle and
+browser client/assets) plus production `node_modules`, and has no tests, `.git`, `.env` or LLM-player tooling.
+`docker-compose.yml` and `deploy/k8s.yaml` (Deployment `replicas: 1` + `Recreate`, Service, PVC, probes, hardened security context) are examples. The k8s YAML does **not** create the Secret; create it first:
+
+```
+kubectl create secret generic gtb-keys --from-literal=GTB_API_KEYS="$(openssl rand -hex 24)"
+```
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `GTB_API_KEYS` | **required** | comma-separated API keys for the agent API and `/mcp`; the server refuses to start without it (no dev key in production) |
+| `PORT` | `3000` | listen port |
+| `HOST` | `0.0.0.0` | bind address (ignored in dev mode, which is localhost only) |
+| `GTB_LOG_DIR` | `/data/matches` in the image | one JSONL event log per match |
+| `GTB_DEV` | unset | `1` = dev mode; do not set in a deployment |
+
+(`GTB_CLAUDE_BIN`, `GTB_CODEX_BIN`, `ANTHROPIC_API_KEY`, `GTB_URL`, `GTB_API_KEY` etc. belong to the bots/LLM player, not the server.)
+
+* **One replica only.** Match state lives in process memory, so a second replica would not know your matches (and a
+  restart ends running matches). Do not autoscale; use `Recreate` rollouts.
+* **Reverse proxy / TLS.** Put TLS in front (the server speaks plain HTTP). The proxy must support WebSocket upgrade on `/ws`
+  and use idle/read timeouts of **at least 35 s**, because `wait_for_update` long-polls for up to 30 s. The browser client
+  builds its URLs from `location`, so `https` gives `wss` and the spectator link uses the public origin; nothing needs the
+  server to know its public hostname. Note the match-creation rate limit (10/min) is per connecting socket address and
+  `X-Forwarded-For` is ignored, so behind a proxy all clients share one limit and an unauthenticated caller can exhaust it
+  for everyone. Add rate limiting at the proxy.
+* **Logs** persist in the `/data` volume (`/data/matches/<id>.jsonl`). The `node` user (uid 1000) must be able to write it.
+* **Health check:** `GET /healthz` returns `{"ok":true}` (unauthenticated, no match info); the image `HEALTHCHECK` uses it.
+* **Graceful shutdown:** `node` is PID 1 and handles `SIGTERM`/`SIGINT` (closes connections, exits 0), so `docker stop` completes promptly.
+* **Bots against a deployment:** `npm run bot -- --url https://game.example.com --key <one of GTB_API_KEYS> --create --strategy scripted`
+  (then `--code ABCD` for the second bot).
+* **Security:** pin the base image by digest (`FROM node:22-slim@sha256:...`) for reproducible builds; use long random keys, keep them in a secret store rather than the image, keep the container non-root, and
+  do not expose the port without TLS.
+
 ## Bots
 
 ```bash
