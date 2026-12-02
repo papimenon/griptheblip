@@ -5,9 +5,10 @@
  *   npm run bot -- --strategy llm --create --name Ada            # prints the join code, then plays
  *   npm run bot -- --strategy llm --code ABCD --name Bo --verbose
  *   npx tsx scripts/llm-player.ts --code ABCD --provider claude-cli
+ *   npm run bot -- --strategy llm --provider codex-cli --code ABCD --name Bo --verbose   # a different vendor than the partner
  *
  * Options: --url --key --code | --create --preset easy|standard|hard --name
- *          --provider anthropic|claude-cli   (default: anthropic if ANTHROPIC_API_KEY is set, else claude-cli)
+ *          --provider anthropic|claude-cli|codex-cli   (default: anthropic if ANTHROPIC_API_KEY is set, else claude-cli)
  *          --model <id>                      (default claude-sonnet-5-5 for anthropic; the CLI's own default otherwise)
  *          --max-turns 60  --max-seconds 300  --verbose  --transcript <file under data/transcripts>
  *

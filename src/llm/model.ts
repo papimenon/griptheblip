@@ -1,8 +1,6 @@
-import { spawn } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import Anthropic from '@anthropic-ai/sdk';
+import { spawnCliRunner } from './cli';
+import { defaultCodexRunner } from './codex';
 import { actionProtocol, type ToolDef } from './prompt';
 
 /** A tool call the model asked for. */
@@ -96,14 +94,8 @@ export class AnthropicModel implements ModelBackend {
 
 // --------------------------------------------------------------- claude CLI
 
-export interface CliRun {
-  text: string;
-  costUsd?: number;
-  inputTokens?: number;
-  outputTokens?: number;
-}
-/** Runs one headless model call. Injectable so the JSON-action protocol is testable without the CLI. */
-export type CliRunner = (prompt: string, system: string, signal: AbortSignal) => Promise<CliRun>;
+export type { CliRun, CliRunner } from './cli';
+import type { CliRun, CliRunner } from './cli';
 
 const MAX_RENDERED_ITEMS = 40;
 
@@ -157,8 +149,9 @@ export class ClaudeCliModel implements ModelBackend {
   constructor(
     private readonly run: CliRunner = defaultCliRunner(),
     model?: string,
+    prefix = 'claude-cli',
   ) {
-    this.name = `claude-cli${model ? `:${model}` : ''}`;
+    this.name = `${prefix}${model ? `:${model}` : ''}`;
   }
   async turn(req: TurnRequest): Promise<ModelTurn> {
     const system = `${req.system}\n\n${actionProtocol(req.tools)}`;
@@ -180,110 +173,50 @@ export function buildCliArgs(system: string, model?: string): string[] {
   return args;
 }
 
-/**
- * Spawns `claude -p` in an empty temp dir. The child runs in its own process group; on abort it gets SIGTERM and,
- * after `graceMs`, SIGKILL, both to the whole group even if the parent already exited. The promise settles immediately on
- * abort, pipes are destroyed, and stdin errors (EPIPE from an early-exiting child) become an ordinary rejection.
- */
+/** Spawns `claude -p` in an empty temp dir via the shared hardened runner (see cli.ts). */
 export function defaultCliRunner(model?: string, bin = process.env.GTB_CLAUDE_BIN ?? 'claude', graceMs = 2000, drainMs = 200): CliRunner {
-  const cwd = mkdtempSync(join(tmpdir(), 'gtb-llm-cli-'));
-  return (prompt, system, signal) =>
-    new Promise<CliRun>((resolve, reject) => {
-      if (signal.aborted) return reject(signal.reason ?? new Error('aborted'));
-      const child = spawn(bin, buildCliArgs(system, model), { cwd, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
-      let out = '';
-      let err = '';
-      let settled = false;
-      let exited = false;
-      let killTimer: NodeJS.Timeout | undefined;
-      let drainTimer: NodeJS.Timeout | undefined;
-      /**
-       * Signals the WHOLE process group (the child leads it). Only used while the parent is alive or in the instant it
-       * exits, so the pgid is never a stale number (pid reuse). ESRCH is fine. POSIX only: on Windows there are no
-       * process groups and the fallback kills the parent only.
-       */
-      const killGroup = (sig: NodeJS.Signals) => {
-        try {
-          if (child.pid !== undefined) process.kill(-child.pid, sig);
-        } catch {
-          try {
-            if (child.exitCode === null && child.signalCode === null) child.kill(sig);
-          } catch {
-            /* already gone */
-          }
-        }
-      };
-      /** SIGTERM now; SIGKILL after the grace if the parent is still running (its exit handler SIGKILLs the group itself). */
-      const reapGroup = () => {
-        if (exited) return;
-        killGroup('SIGTERM');
-        killTimer = setTimeout(() => !exited && killGroup('SIGKILL'), graceMs);
-      };
-      const cleanup = () => {
-        signal.removeEventListener('abort', onAbort);
-        child.stdout.destroy();
-        child.stderr.destroy();
-        child.stdin.destroy();
-      };
-      const fail = (e: unknown) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        reapGroup();
-        reject(e instanceof Error ? e : new Error(String(e)));
-      };
-      const finish = (code: number | null) => {
-        if (settled) return;
-        if (code !== 0) return fail(new Error(`claude exited ${code}: ${err.slice(0, 300)}`));
-        try {
-          const j = JSON.parse(out) as { result?: string; total_cost_usd?: number; usage?: { input_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number; output_tokens?: number } };
-          const u = j.usage ?? {};
-          settled = true;
-          cleanup();
-          resolve({
-            text: j.result ?? '',
-            costUsd: j.total_cost_usd,
-            inputTokens: (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0),
-            outputTokens: u.output_tokens,
-          });
-        } catch {
-          fail(new Error(`claude gave unparseable output: ${out.slice(0, 200)}`));
-        }
-      };
-      const onAbort = () => fail(signal.reason ?? new Error('aborted'));
-      signal.addEventListener('abort', onAbort, { once: true });
-      child.stdout.on('data', (d: Buffer) => (out += d));
-      child.stderr.on('data', (d: Buffer) => (err += d));
-      child.stdin.on('error', (e) => fail(new Error(`claude stdin failed: ${e.message}`)));
-      child.on('error', fail);
-      // 'exit' is independent of 'close' (which waits for every holder of the pipes): the moment the parent is gone,
-      // SIGKILL the group so no descendant outlives the turn, then give the pipes a short drain and finish with what
-      // the parent wrote. Idempotent with abort (settled/exited guards).
-      child.on('exit', (code) => {
-        exited = true;
-        clearTimeout(killTimer);
-        killGroup('SIGKILL');
-        if (!settled) drainTimer = setTimeout(() => finish(code), drainMs);
-      });
-      child.on('close', (code) => {
-        clearTimeout(drainTimer);
-        finish(code);
-      });
-      child.stdin.end(prompt);
-    });
+  return spawnCliRunner({
+    label: 'claude',
+    bin,
+    argv: (_prompt, system) => buildCliArgs(system, model),
+    stdin: (prompt) => prompt,
+    parse: parseClaudeOutput,
+    graceMs,
+    drainMs,
+  });
+}
+
+function parseClaudeOutput(out: string): CliRun {
+  const j = JSON.parse(out) as { result?: string; total_cost_usd?: number; usage?: { input_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number; output_tokens?: number } };
+  const u = j.usage ?? {};
+  return {
+    text: j.result ?? '',
+    costUsd: j.total_cost_usd,
+    inputTokens: (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0),
+    outputTokens: u.output_tokens,
+  };
+}
+
+/** codex-cli: same JSON-action protocol and prompt as claude-cli; only the subprocess differs (see codex.ts). */
+export class CodexCliModel extends ClaudeCliModel {
+  constructor(run: CliRunner = defaultCodexRunner(), model?: string) {
+    super(run, model, 'codex-cli');
+  }
 }
 
 // ------------------------------------------------------------------ picking
 
-export type Provider = 'anthropic' | 'claude-cli';
+export type Provider = 'anthropic' | 'claude-cli' | 'codex-cli';
 
 /** anthropic when an API key is set, otherwise claude-cli. */
 export function pickProvider(requested?: string, env: NodeJS.ProcessEnv = process.env): Provider {
-  if (requested === 'anthropic' || requested === 'claude-cli') return requested;
-  if (requested) throw new Error(`--provider must be anthropic or claude-cli (got ${requested})`);
+  if (requested === 'anthropic' || requested === 'claude-cli' || requested === 'codex-cli') return requested;
+  if (requested) throw new Error(`--provider must be anthropic, claude-cli or codex-cli (got ${requested})`);
   return env.ANTHROPIC_API_KEY ? 'anthropic' : 'claude-cli';
 }
 
 export function createBackend(provider: Provider, model?: string): ModelBackend {
-  return provider === 'anthropic' ? new AnthropicModel(model ?? DEFAULT_ANTHROPIC_MODEL) : new ClaudeCliModel(defaultCliRunner(model), model);
+  if (provider === 'anthropic') return new AnthropicModel(model ?? DEFAULT_ANTHROPIC_MODEL);
+  if (provider === 'codex-cli') return new CodexCliModel(defaultCodexRunner(model), model);
+  return new ClaudeCliModel(defaultCliRunner(model), model);
 }

@@ -326,14 +326,31 @@ prompt or tool descriptions). The tools are the agent API verbs with neutral des
 npm run bot -- --strategy llm --create --name Ada --preset easy           # prints the join code
 npm run bot -- --strategy llm --code ABCD --name Bo --verbose             # second player; --verbose prints the transcript live
 npx tsx scripts/llm-eval.ts --provider claude-cli --preset easy --seed 1  # two LLM players on an in-process server, prints the chat
+npx tsx scripts/llm-eval.ts --provider-a claude-cli --provider-b codex-cli --preset easy --seed 1   # mixed vendors (Ada=claude, Bo=codex)
 ```
 
-Options: `--provider anthropic|claude-cli`, `--model <id>`, `--max-turns 60`, `--max-seconds 300`, `--transcript <file>` (must resolve under `data/transcripts`; anything else is rejected).
+Options: `--provider anthropic|claude-cli|codex-cli`, `--model <id>`, `--max-turns 60`, `--max-seconds 300`, `--transcript <file>` (must resolve under `data/transcripts`; anything else is rejected).
 
 * **`--provider anthropic`** uses `@anthropic-ai/sdk` with `ANTHROPIC_API_KEY` and native tool use (default model `claude-sonnet-5-5`).
 * **`--provider claude-cli`** drives the installed `claude` CLI headlessly (`claude -p`, all built-in tools, settings, skills and MCP
   off, run in an empty temp dir). It needs no API key: the model returns one JSON action per turn, the harness executes it and feeds
   the result back.
+* **`--provider codex-cli`** drives the installed `codex` CLI headlessly (`codex exec`, flags verified against codex-cli 0.154.0):
+  read-only sandbox, approvals `never`, `--ephemeral`, `--ignore-user-config --ignore-rules`, web search and apply_patch off, the
+  shell/apps/plugins/browser/computer-use/multi-agent/hooks features disabled, prompt on stdin, run in an empty temp dir. It uses
+  the same prompt and JSON-action protocol as `claude-cli` (codex has no system-prompt flag, so the system text and the turn
+  text go in one stdin message under two neutral labels; the banned-word test covers that wrapper). Limitation: this codex version
+  cannot remove its built-in `exec`/`spawn_agent` tools, so containment there rests on the read-only sandbox, no approvals and the
+  empty cwd, not on the model seeing no tools. No cost is reported (tokens only). Binary override: `GTB_CODEX_BIN`.
+* **Mixed vendors:** each player picks its own provider, so the two sides can be different models for a more diverse conversation.
+  The one-command form is `scripts/llm-eval.ts --provider-a claude-cli --provider-b codex-cli` (also `--model-a/--model-b`); each
+  transcript file starts with a header naming both speakers' vendors and the printed chat labels each speaker. Manual, two terminals:
+  ```sh
+  # terminal A: use --create instead of --code to make the match and print its join code
+  npm run bot -- --strategy llm --provider claude-cli --code <CODE> --name Ada --verbose
+  # terminal B
+  npm run bot -- --strategy llm --provider codex-cli  --code <CODE> --name Bo  --verbose
+  ```
 * Default: `anthropic` if `ANTHROPIC_API_KEY` is set, otherwise `claude-cli`. Both sit behind the `ModelBackend` interface
   (`src/llm/model.ts`), which the tests replace with a mock.
 * **Caps:** `--max-turns` (model calls), `--max-seconds` (overall deadline that also aborts in-flight model and HTTP calls), SIGINT,
