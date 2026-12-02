@@ -20,8 +20,8 @@ describe('the bots only use what an agent can perceive', () => {
     }
   });
 
-  it('the runner only imports src/bot (and node builtins)', () => {
-    for (const spec of importsOf(read(runner))) expect(spec, `${runner} imports ${spec}`).toMatch(/^(node:[a-z/]+|\.\.\/src\/bot\/[a-zA-Z]+)$/);
+  it('the runner only imports src/bot, node builtins and (lazily, for --strategy llm) its sibling LLM runner', () => {
+    for (const spec of importsOf(read(runner))) expect(spec, `${runner} imports ${spec}`).toMatch(/^(node:[a-z/]+|\.\.\/src\/bot\/[a-zA-Z]+|\.\/llm-player)$/);
   });
 
   it('the in-match code path calls only the seven agent verbs', () => {

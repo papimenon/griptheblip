@@ -9,7 +9,7 @@
  *
  * Options: --url http://localhost:3000  --key dev-key  --code ABCD | --create
  *          --preset easy|standard|hard  --name <display name>
- *          --strategy explore|scripted  (default: explore)
+ *          --strategy explore|scripted|llm  (default: explore; llm: see scripts/llm-player.ts, needs a model backend)
  *          --verbose                    print the "what I believe and why" trail live
  *          --transcript <file>          where to write the trail (default data/transcripts/<name>-<code>.log)
  *
@@ -305,6 +305,12 @@ function parseArgs(argv: string[]): Record<string, string | boolean> {
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
+  if (args.strategy === 'llm') {
+    // the LLM player has its own runner (no built-in game knowledge, pluggable model backends)
+    const { runLlmCli } = await import('./llm-player');
+    await runLlmCli(args);
+    return;
+  }
   const baseUrl = String(args.url ?? process.env.GTB_URL ?? 'http://localhost:3000');
   const apiKey = String(args.key ?? process.env.GTB_API_KEY ?? 'dev-key');
   const name = String(args.name ?? `Bot-${Math.floor(Math.random() * 1000)}`);
@@ -323,7 +329,7 @@ async function main(): Promise<void> {
   // the code ends up in a file name: allow nothing but [A-Za-z0-9_-]
   if (!/^[A-Za-z0-9_-]{1,16}$/.test(code)) throw new Error('invalid join code (only letters, digits, _ and - are allowed)');
   const strategy = String(args.strategy ?? 'explore');
-  if (strategy !== 'explore' && strategy !== 'scripted') throw new Error(`--strategy must be explore or scripted (got ${strategy})`);
+  if (strategy !== 'explore' && strategy !== 'scripted') throw new Error(`--strategy must be explore, scripted or llm (got ${strategy})`);
   const verbose = !!args.verbose;
   const base = resolve('data/transcripts');
   const file = typeof args.transcript === 'string' ? resolve(args.transcript) : resolve(base, `${name.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 40)}-${code}.log`);

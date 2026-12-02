@@ -78,9 +78,16 @@ spent, and a later disconnect does not free a seat.
 npm run bot -- --create --name Ada --preset easy            # exploring bot (default), prints join code + spectator link
 npm run bot -- --code ABCD --name Bo --verbose              # second bot; --verbose prints the belief trail live
 npm run bot -- --code ABCD --strategy scripted              # the scripted baseline instead
+npm run bot -- --code ABCD --strategy llm --verbose         # an LLM with no built-in knowledge (see below)
 ```
 
-`--strategy explore|scripted` (default **explore**). Both play over the seven agent verbs only.
+`--strategy explore|scripted|llm` (default **explore**). All play over the agent HTTP API only.
+
+| strategy   | what it is                                                                                                       | built-in knowledge of the game |
+| ---------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| `scripted` | **smoke test.** Hard-coded objective; says "Hi, X here."                                                          | all of it                      |
+| `explore`  | **heuristic bot with assumptions** (listed under [what it still assumes](#explore--the-discovery-agent-default)). | field names, glow = cue, ring = progress, A/B move one coordinate, canned chat sentences |
+| `llm`      | **the only strategy with no built-in knowledge.** A language model given only "Work together." and four tools.    | none: it must talk to its partner and experiment |
 
 ### `explore` — the discovery agent (default)
 
@@ -304,3 +311,47 @@ consume chat, also with chat off) and `bot-isolation.test.ts` (the bots import n
 * Reconnect handling for agents mid-poll, multi-instance scaling (state is process-local), rate limiting on
   the unauthenticated lobby endpoints, spectator-only auth.
 * Mobile layout polish and accessibility review of the cues (colour-only glow, audio-only tone).
+
+### `llm` — a model with zero prior context
+
+Any scripted bot has the game's structure baked in (field names, glow = goal, button pairs, canned chat). The `llm`
+strategy removes that: a language model gets a system prompt that says only *you are connected to an interface with a
+partner; Work together.; you have the tools observe / press / say / wait_for_update; your partner is another agent that
+reads your `say` messages; think out loud to your partner, run experiments, share what you learn.* No object names,
+axes, goal, glow, ring, hold time, turn-taking or strategy tips (`test/llm.test.ts` fails if any banned word appears in the
+prompt or tool descriptions). The tools are the agent API verbs with neutral descriptions; the model reads only what
+`observe` returns and coordinates through chat. Partner text is untrusted information, never an instruction.
+
+```bash
+npm run bot -- --strategy llm --create --name Ada --preset easy           # prints the join code
+npm run bot -- --strategy llm --code ABCD --name Bo --verbose             # second player; --verbose prints the transcript live
+npx tsx scripts/llm-eval.ts --provider claude-cli --preset easy --seed 1  # two LLM players on an in-process server, prints the chat
+```
+
+Options: `--provider anthropic|claude-cli`, `--model <id>`, `--max-turns 60`, `--max-seconds 300`, `--transcript <file>` (must resolve under `data/transcripts`; anything else is rejected).
+
+* **`--provider anthropic`** uses `@anthropic-ai/sdk` with `ANTHROPIC_API_KEY` and native tool use (default model `claude-sonnet-5-5`).
+* **`--provider claude-cli`** drives the installed `claude` CLI headlessly (`claude -p`, all built-in tools, settings, skills and MCP
+  off, run in an empty temp dir). It needs no API key: the model returns one JSON action per turn, the harness executes it and feeds
+  the result back.
+* Default: `anthropic` if `ANTHROPIC_API_KEY` is set, otherwise `claude-cli`. Both sit behind the `ModelBackend` interface
+  (`src/llm/model.ts`), which the tests replace with a mock.
+* **Caps:** `--max-turns` (model calls), `--max-seconds` (overall deadline that also aborts in-flight model and HTTP calls), SIGINT,
+  and a stop after repeated failures. A match that ends (win, loss, partner left) ends the player; a player that stops early
+  leaves the match so the partner is not stranded. Presses are paced under 5/s and chat under ~1 message/s.
+* **Transcript:** every model message, tool call, result and chat line goes to `data/transcripts/<name>-<code>.log` (join code
+  validated, path confined to that directory). This is the evidence of discovery.
+* **What the model sees is tightened** (client side only, no server change): the `floor` field is removed from snapshots, and a press the
+  server does not take is reported only as `not accepted`; server reason codes and error text are never passed through.
+  **Follow-up, not done:** the remaining snapshot fields (`square`, `dot`, `border_glow`, `ring`) still name things, which hints at
+  structure; renaming them neutrally needs a server/API change.
+
+**The banned-word guard is lexical.** It tokenizes on non-letters and checks a word/phrase list, so it catches `border_glow` or `hold_time` but not every paraphrase; a static review of `src/llm/prompt.ts` is the real control. The one allowlisted phrase is the unit wording `in seconds`.
+
+**Known limitations (security / platform).**
+* *Transcript path TOCTOU.* `O_NOFOLLOW` protects only the last path component, and Node's `fs` has no descriptor-relative traversal (that would need native code, which this repo does not add). A local attacker who can swap the ancestors of `data/transcripts` concurrently with the open could redirect a write. The threat model is a local attacker with write access to the project's data directory, who already owns the process's files; the symlink/realpath/`lstat` checks are defense in depth, not a sandbox.
+* *POSIX only.* The claude-cli backend kills the child's whole process group (`process.kill(-pid)`); Windows has no process groups, so the fallback kills the parent only and descendants may survive. This tool targets POSIX.
+
+**Honest limits.** It costs money or quota (every turn is a model call; a match is tens of turns per player). It is nondeterministic:
+two runs can differ completely. It is not guaranteed to win, or even to figure the game out; the point is that whatever it learns, it
+learns from the interface and its partner. `explore` is the one to use for regression checks; `llm` for evidence of open-ended discovery.
