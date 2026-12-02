@@ -182,8 +182,8 @@ export function buildCliArgs(system: string, model?: string): string[] {
 
 /**
  * Spawns `claude -p` in an empty temp dir. The child runs in its own process group; on abort it gets SIGTERM and,
- * after `graceMs`, SIGKILL (to the whole group where possible). The promise settles immediately on abort, pipes are
- * destroyed, and stdin errors (EPIPE from an early-exiting child) become an ordinary rejection.
+ * after `graceMs`, SIGKILL, both to the whole group even if the parent already exited. The promise settles immediately on
+ * abort, pipes are destroyed, and stdin errors (EPIPE from an early-exiting child) become an ordinary rejection.
  */
 export function defaultCliRunner(model?: string, bin = process.env.GTB_CLAUDE_BIN ?? 'claude', graceMs = 2000): CliRunner {
   const cwd = mkdtempSync(join(tmpdir(), 'gtb-llm-cli-'));
@@ -194,18 +194,22 @@ export function defaultCliRunner(model?: string, bin = process.env.GTB_CLAUDE_BI
       let out = '';
       let err = '';
       let settled = false;
-      let killTimer: NodeJS.Timeout | undefined;
-      const kill = (sig: NodeJS.Signals) => {
+      /** Signals the WHOLE process group (the child leads it), whether or not the parent is still alive. ESRCH is fine. */
+      const killGroup = (sig: NodeJS.Signals) => {
         try {
           if (child.pid !== undefined) process.kill(-child.pid, sig);
-          else child.kill(sig);
         } catch {
           try {
-            child.kill(sig);
+            if (child.exitCode === null && child.signalCode === null) child.kill(sig);
           } catch {
             /* already gone */
           }
         }
+      };
+      /** SIGTERM now, SIGKILL after the grace; never cancelled by the parent's exit (a descendant may outlive it). */
+      const reapGroup = () => {
+        killGroup('SIGTERM');
+        setTimeout(() => killGroup('SIGKILL'), graceMs);
       };
       const cleanup = () => {
         signal.removeEventListener('abort', onAbort);
@@ -217,11 +221,7 @@ export function defaultCliRunner(model?: string, bin = process.env.GTB_CLAUDE_BI
         if (settled) return;
         settled = true;
         cleanup();
-        if (child.exitCode === null && child.signalCode === null) {
-          kill('SIGTERM');
-          killTimer = setTimeout(() => kill('SIGKILL'), graceMs);
-          child.once('close', () => clearTimeout(killTimer));
-        }
+        reapGroup();
         reject(e instanceof Error ? e : new Error(String(e)));
       };
       const onAbort = () => fail(signal.reason ?? new Error('aborted'));
@@ -238,6 +238,7 @@ export function defaultCliRunner(model?: string, bin = process.env.GTB_CLAUDE_BI
           const u = j.usage ?? {};
           settled = true;
           cleanup();
+          killGroup('SIGKILL'); // the parent finished: do not leave stray descendants behind
           resolve({
             text: j.result ?? '',
             costUsd: j.total_cost_usd,

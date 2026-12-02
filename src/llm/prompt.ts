@@ -45,7 +45,7 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: 'wait_for_update',
-    description: 'Wait until something changes or the timeout (timeout_s, at most 30) passes. Returns what changed and what the interface shows.',
+    description: 'Wait until your partner acts or speaks, the match ends, or the timeout passes (timeout_s, in seconds, at most 30). Returns what changed and what the interface shows.',
     input_schema: { type: 'object', properties: { timeout_s: { type: 'number', minimum: 0, maximum: 30 } } },
   },
 ];
@@ -71,13 +71,18 @@ export const BANNED_WORDS = [
   'square', 'dot', 'blip', 'axis', 'axes', 'floor', 'goal', 'goals', 'ring', 'glow', 'border', 'hold', 'holds', 'holding', 'held',
   'grip', 'gripped', 'swallow', 'target', 'overlap', 'arena', 'win', 'wins', 'won', 'lose', 'lost', 'round', 'rounds', 'countdown',
   'cooldown', 'turn', 'turns', 'strategy', 'tip', 'tips', 'horizontal', 'vertical', 'left', 'right', 'up', 'down', 'alternate',
-  'alternating', 'seconds', 'second', 'x', 'y', 'cooperate', 'coordinate', 'coordinates',
+  'alternating', 'seconds', 'second', 'x', 'y', 'cooperate', 'coordinate', 'coordinates', 'horizontally', 'vertically', 'shape',
 ];
 export const BANNED_PHRASES = ['take turns', 'one at a time', 'wait for your partner', 'five seconds', 'one coordinate'];
 
-export function findBanned(text: string): string[] {
-  const tokens = text.toLowerCase().split(/[^a-z]+/).filter(Boolean);
-  const hits = new Set(tokens.filter((t) => BANNED_WORDS.includes(t)));
+/** Neutral API wording that is legitimate even though it contains a banned token (a unit, not a hint). */
+export const ALLOWED_PHRASES = ['in seconds'];
+
+export function findBanned(text: string, allow: string[] = []): string[] {
+  let t = text.toLowerCase();
+  for (const a of allow) t = t.split(a.toLowerCase()).join(' ');
+  const tokens = t.split(/[^a-z]+/).filter(Boolean);
+  const hits = new Set(tokens.filter((w) => BANNED_WORDS.includes(w)));
   const joined = ` ${tokens.join(' ')} `;
   for (const ph of BANNED_PHRASES) if (joined.includes(` ${ph} `)) hits.add(ph);
   return [...hits];

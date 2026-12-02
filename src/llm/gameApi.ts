@@ -15,6 +15,8 @@ export const NOT_ACCEPTED = 'not accepted';
 export function sanitizeSnapshot(snap: unknown): Json {
   if (!snap || typeof snap !== 'object') return {};
   const { floor: _floor, ...rest } = snap as Json;
+  // partner text is data written by someone else: label it so it is never mistaken for an instruction
+  if (Array.isArray(rest.chat)) rest.chat = (rest.chat as Json[]).map((c) => (c && c.from === 'partner' ? { ...c, untrusted: true } : c));
   return rest;
 }
 

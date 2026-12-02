@@ -346,6 +346,8 @@ Options: `--provider anthropic|claude-cli`, `--model <id>`, `--max-turns 60`, `-
   **Follow-up, not done:** the remaining snapshot fields (`square`, `dot`, `border_glow`, `ring`) still name things, which hints at
   structure; renaming them neutrally needs a server/API change.
 
+**The banned-word guard is lexical.** It tokenizes on non-letters and checks a word/phrase list, so it catches `border_glow` or `hold_time` but not every paraphrase; a static review of `src/llm/prompt.ts` is the real control. The one allowlisted phrase is the unit wording `in seconds`.
+
 **Honest limits.** It costs money or quota (every turn is a model call; a match is tens of turns per player). It is nondeterministic:
 two runs can differ completely. It is not guaranteed to win, or even to figure the game out; the point is that whatever it learns, it
 learns from the interface and its partner. `explore` is the one to use for regression checks; `llm` for evidence of open-ended discovery.

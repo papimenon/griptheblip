@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { startApp } from '../src/server/app';
 import { createBackend, pickProvider } from '../src/llm/model';
 import { runLlmPlayer, type PlayerResult } from '../src/llm/player';
-import { fileTranscript, transcriptPath } from '../src/llm/transcript';
+import { openTranscript, transcriptPath } from '../src/llm/transcript';
 
 const arg = (k: string, d: string): string => {
   const i = process.argv.indexOf(`--${k}`);
@@ -39,7 +39,7 @@ async function main(): Promise<void> {
       code: m.joinCode,
       maxTurns: Number(arg('max-turns', '40')),
       maxSeconds: Number(arg('max-seconds', '600')),
-      transcript: fileTranscript(transcriptPath(name, m.joinCode), verbose),
+      transcript: openTranscript(transcriptPath(name, m.joinCode), undefined, verbose),
     });
   const [a, b] = await Promise.all([mk('Ada'), mk('Bo')]);
   const log = (await (await fetch(`${app.url}/api/matches/${m.id}/log`)).json()) as { events: { k: string; at?: number; who?: string; text?: string }[] };

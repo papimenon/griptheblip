@@ -13,10 +13,11 @@
  *
  * The transcript (every model message, tool call, result and chat line) goes to data/transcripts/<name>-<code>.log.
  */
+import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createBackend, pickProvider } from '../src/llm/model';
 import { runLlmPlayer, type PlayerResult } from '../src/llm/player';
-import { CODE_RE, confineTranscript, fileTranscript, transcriptPath } from '../src/llm/transcript';
+import { CODE_RE, confineTranscript, openTranscript, transcriptPath } from '../src/llm/transcript';
 import { createMatch } from './bot-agent';
 
 export type Args = Record<string, string | boolean>;
@@ -36,12 +37,14 @@ export function parseArgs(argv: string[]): Args {
   return out;
 }
 
-export async function runLlmCli(args: Args): Promise<PlayerResult> {
+/** `opts.transcriptBase` exists for tests only (the CLI always uses ./data/transcripts). */
+export async function runLlmCli(args: Args, opts: { transcriptBase?: string } = {}): Promise<PlayerResult> {
+  const base = opts.transcriptBase ?? resolve('data/transcripts');
   const baseUrl = String(args.url ?? process.env.GTB_URL ?? 'http://localhost:3000');
   const apiKey = String(args.key ?? process.env.GTB_API_KEY ?? 'dev-key');
   const name = String(args.name ?? `Llm-${Math.floor(Math.random() * 1000)}`);
   // validate everything that touches the filesystem before any network call (including --create)
-  if (typeof args.transcript === 'string') confineTranscript(args.transcript);
+  if (typeof args.transcript === 'string') confineTranscript(args.transcript, base);
   let code = typeof args.code === 'string' ? args.code : '';
   if (args.create) {
     const m = await createMatch(baseUrl, String(args.preset ?? 'easy'));
@@ -50,10 +53,11 @@ export async function runLlmCli(args: Args): Promise<PlayerResult> {
   }
   if (!code) throw new Error('pass --code <JOINCODE> or --create');
   if (!CODE_RE.test(code)) throw new Error('invalid join code (only letters, digits, _ and - are allowed)');
+  // opened (symlink-safe, O_NOFOLLOW) before the model backend or any network call; also for the default path
+  const file = typeof args.transcript === 'string' ? confineTranscript(args.transcript, base) : transcriptPath(name, code, base);
+  const transcript = openTranscript(file, base, !!args.verbose);
   const provider = pickProvider(typeof args.provider === 'string' ? args.provider : undefined);
   const model = createBackend(provider, typeof args.model === 'string' ? args.model : undefined);
-  const file = typeof args.transcript === 'string' ? confineTranscript(args.transcript) : transcriptPath(name, code);
-  const transcript = fileTranscript(file, !!args.verbose);
   console.log(`${name}: model ${model.name}; transcript ${file}${args.verbose ? '' : '  (add --verbose to print it live)'}`);
   const ac = new AbortController();
   process.once('SIGINT', () => ac.abort());
@@ -67,7 +71,7 @@ export async function runLlmCli(args: Args): Promise<PlayerResult> {
     maxSeconds: Number(args['max-seconds'] ?? 300),
     signal: ac.signal,
     transcript,
-  });
+  }).finally(() => transcript.close());
   console.log(JSON.stringify({ ...result, chatSent: result.chatSent.length }));
   return result;
 }
