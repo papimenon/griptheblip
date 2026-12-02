@@ -1,4 +1,5 @@
 import { appendFileSync, mkdirSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { dirname, resolve, sep } from 'node:path';
 
 export const CODE_RE = /^[A-Za-z0-9_-]{1,16}$/;
@@ -23,4 +24,15 @@ export function fileTranscript(file: string, verbose = false): (line: string) =>
     appendFileSync(file, line + '\n');
     if (verbose) console.log(line);
   };
+}
+
+/** Resolves a user-supplied transcript path and requires it to stay under `base` (symlinks in existing parents included). */
+export function confineTranscript(file: string, base = resolve('data/transcripts')): string {
+  const real = (p: string) => (existsSync(p) ? realpathSync(p) : p);
+  const root = real(resolve(base));
+  const abs = resolve(file);
+  const parent = real(dirname(abs));
+  if (!parent.startsWith(root + sep) && parent !== root) throw new Error('--transcript must stay inside data/transcripts');
+  if (!abs.startsWith(resolve(base) + sep)) throw new Error('--transcript must stay inside data/transcripts');
+  return abs;
 }

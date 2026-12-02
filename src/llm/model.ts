@@ -173,24 +173,71 @@ export class ClaudeCliModel implements ModelBackend {
   }
 }
 
-/** Spawns `claude -p` in an empty temp dir with every built-in tool and all settings/skills/MCP turned off. */
-export function defaultCliRunner(model?: string, bin = process.env.GTB_CLAUDE_BIN ?? 'claude'): CliRunner {
+/** argv for `claude -p`: every built-in tool, settings source, slash command/skill and MCP server is turned off. */
+export function buildCliArgs(system: string, model?: string): string[] {
+  const args = ['-p', '--output-format', 'json', '--tools', '', '--system-prompt', system, '--disable-slash-commands', '--no-session-persistence', '--setting-sources', '', '--strict-mcp-config'];
+  if (model) args.push('--model', model);
+  return args;
+}
+
+/**
+ * Spawns `claude -p` in an empty temp dir. The child runs in its own process group; on abort it gets SIGTERM and,
+ * after `graceMs`, SIGKILL (to the whole group where possible). The promise settles immediately on abort, pipes are
+ * destroyed, and stdin errors (EPIPE from an early-exiting child) become an ordinary rejection.
+ */
+export function defaultCliRunner(model?: string, bin = process.env.GTB_CLAUDE_BIN ?? 'claude', graceMs = 2000): CliRunner {
   const cwd = mkdtempSync(join(tmpdir(), 'gtb-llm-cli-'));
   return (prompt, system, signal) =>
     new Promise<CliRun>((resolve, reject) => {
-      const args = ['-p', '--output-format', 'json', '--tools', '', '--system-prompt', system, '--disable-slash-commands', '--no-session-persistence', '--setting-sources', '', '--strict-mcp-config'];
-      if (model) args.push('--model', model);
-      const child = spawn(bin, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], signal });
+      if (signal.aborted) return reject(signal.reason ?? new Error('aborted'));
+      const child = spawn(bin, buildCliArgs(system, model), { cwd, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
       let out = '';
       let err = '';
+      let settled = false;
+      let killTimer: NodeJS.Timeout | undefined;
+      const kill = (sig: NodeJS.Signals) => {
+        try {
+          if (child.pid !== undefined) process.kill(-child.pid, sig);
+          else child.kill(sig);
+        } catch {
+          try {
+            child.kill(sig);
+          } catch {
+            /* already gone */
+          }
+        }
+      };
+      const cleanup = () => {
+        signal.removeEventListener('abort', onAbort);
+        child.stdout.destroy();
+        child.stderr.destroy();
+        child.stdin.destroy();
+      };
+      const fail = (e: unknown) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (child.exitCode === null && child.signalCode === null) {
+          kill('SIGTERM');
+          killTimer = setTimeout(() => kill('SIGKILL'), graceMs);
+          child.once('close', () => clearTimeout(killTimer));
+        }
+        reject(e instanceof Error ? e : new Error(String(e)));
+      };
+      const onAbort = () => fail(signal.reason ?? new Error('aborted'));
+      signal.addEventListener('abort', onAbort, { once: true });
       child.stdout.on('data', (d: Buffer) => (out += d));
       child.stderr.on('data', (d: Buffer) => (err += d));
-      child.on('error', reject);
+      child.stdin.on('error', (e) => fail(new Error(`claude stdin failed: ${e.message}`)));
+      child.on('error', fail);
       child.on('close', (code) => {
-        if (code !== 0) return reject(new Error(`claude exited ${code}: ${err.slice(0, 300)}`));
+        if (settled) return;
+        if (code !== 0) return fail(new Error(`claude exited ${code}: ${err.slice(0, 300)}`));
         try {
           const j = JSON.parse(out) as { result?: string; total_cost_usd?: number; usage?: { input_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number; output_tokens?: number } };
           const u = j.usage ?? {};
+          settled = true;
+          cleanup();
           resolve({
             text: j.result ?? '',
             costUsd: j.total_cost_usd,
@@ -198,7 +245,7 @@ export function defaultCliRunner(model?: string, bin = process.env.GTB_CLAUDE_BI
             outputTokens: u.output_tokens,
           });
         } catch {
-          reject(new Error(`claude gave unparseable output: ${out.slice(0, 200)}`));
+          fail(new Error(`claude gave unparseable output: ${out.slice(0, 200)}`));
         }
       });
       child.stdin.end(prompt);

@@ -328,7 +328,7 @@ npm run bot -- --strategy llm --code ABCD --name Bo --verbose             # seco
 npx tsx scripts/llm-eval.ts --provider claude-cli --preset easy --seed 1  # two LLM players on an in-process server, prints the chat
 ```
 
-Options: `--provider anthropic|claude-cli`, `--model <id>`, `--max-turns 60`, `--max-seconds 300`, `--transcript <file>`.
+Options: `--provider anthropic|claude-cli`, `--model <id>`, `--max-turns 60`, `--max-seconds 300`, `--transcript <file>` (must resolve under `data/transcripts`; anything else is rejected).
 
 * **`--provider anthropic`** uses `@anthropic-ai/sdk` with `ANTHROPIC_API_KEY` and native tool use (default model `claude-sonnet-5-5`).
 * **`--provider claude-cli`** drives the installed `claude` CLI headlessly (`claude -p`, all built-in tools, settings, skills and MCP

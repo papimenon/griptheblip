@@ -45,7 +45,7 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: 'wait_for_update',
-    description: 'Wait until something changes or the timeout (in seconds, at most 30) passes. Returns what changed and what the interface shows.',
+    description: 'Wait until something changes or the timeout (timeout_s, at most 30) passes. Returns what changed and what the interface shows.',
     input_schema: { type: 'object', properties: { timeout_s: { type: 'number', minimum: 0, maximum: 30 } } },
   },
 ];
@@ -62,10 +62,23 @@ export function actionProtocol(tools: ToolDef[] = TOOLS): string {
   ].join('\n');
 }
 
-/** Words that would hand the model knowledge of the game. Asserted absent from every string above. */
+/**
+ * Words and phrases that would hand the model knowledge of the game. Text is lower-cased and split into tokens on
+ * every non-letter (so `border_glow`, `hold-time` and `Take_Turns` are caught), then single words are matched as whole
+ * tokens and phrases as consecutive tokens. Asserted absent from everything the model is told.
+ */
 export const BANNED_WORDS = [
-  'square', 'dot', 'blip', 'axis', 'axes', 'floor', 'goal', 'ring', 'glow', 'border', 'hold', 'holding', 'held',
-  'grip', 'swallow', 'target', 'overlap', 'arena', 'win', 'lose', 'lost', 'round', 'countdown', 'cooldown',
-  'turn', 'turns', 'turn-taking', 'strategy', 'tip', 'tips', 'wait for your partner', 'take turns', 'x', 'y',
-  '5 seconds', 'five seconds',
+  'square', 'dot', 'blip', 'axis', 'axes', 'floor', 'goal', 'goals', 'ring', 'glow', 'border', 'hold', 'holds', 'holding', 'held',
+  'grip', 'gripped', 'swallow', 'target', 'overlap', 'arena', 'win', 'wins', 'won', 'lose', 'lost', 'round', 'rounds', 'countdown',
+  'cooldown', 'turn', 'turns', 'strategy', 'tip', 'tips', 'horizontal', 'vertical', 'left', 'right', 'up', 'down', 'alternate',
+  'alternating', 'seconds', 'second', 'x', 'y', 'cooperate', 'coordinate', 'coordinates',
 ];
+export const BANNED_PHRASES = ['take turns', 'one at a time', 'wait for your partner', 'five seconds', 'one coordinate'];
+
+export function findBanned(text: string): string[] {
+  const tokens = text.toLowerCase().split(/[^a-z]+/).filter(Boolean);
+  const hits = new Set(tokens.filter((t) => BANNED_WORDS.includes(t)));
+  const joined = ` ${tokens.join(' ')} `;
+  for (const ph of BANNED_PHRASES) if (joined.includes(` ${ph} `)) hits.add(ph);
+  return [...hits];
+}
