@@ -30,8 +30,10 @@ async function main(): Promise<void> {
   const app = await startApp({ port: 0, apiKeys: ['eval-key'], publicDir: join(logDir, 'none'), logDir });
   const m = app.manager.create({ preset, seed }); // turn-paced by default (both seats are agents)
   console.log(`server ${app.url}; match ${m.id} pace=${m.pace} preset=${preset} seed=${seed}; provider=${provider}`);
-  const mk = (name: string): Promise<PlayerResult> =>
-    runLlmPlayer({
+  const mk = (name: string): Promise<PlayerResult> => {
+    const transcript = openTranscript(transcriptPath(name, m.joinCode), undefined, verbose);
+    try {
+      return runLlmPlayer({
       model: createBackend(provider, model),
       name,
       baseUrl: app.url,
@@ -39,8 +41,13 @@ async function main(): Promise<void> {
       code: m.joinCode,
       maxTurns: Number(arg('max-turns', '40')),
       maxSeconds: Number(arg('max-seconds', '600')),
-      transcript: openTranscript(transcriptPath(name, m.joinCode), undefined, verbose),
-    });
+      transcript,
+    }).finally(() => transcript.close());
+    } catch (e) {
+      transcript.close(); // backend construction failed
+      throw e;
+    }
+  };
   const [a, b] = await Promise.all([mk('Ada'), mk('Bo')]);
   const log = (await (await fetch(`${app.url}/api/matches/${m.id}/log`)).json()) as { events: { k: string; at?: number; who?: string; text?: string }[] };
   console.log('\n=== chat transcript (as the server logged it) ===');

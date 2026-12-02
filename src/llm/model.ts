@@ -185,7 +185,7 @@ export function buildCliArgs(system: string, model?: string): string[] {
  * after `graceMs`, SIGKILL, both to the whole group even if the parent already exited. The promise settles immediately on
  * abort, pipes are destroyed, and stdin errors (EPIPE from an early-exiting child) become an ordinary rejection.
  */
-export function defaultCliRunner(model?: string, bin = process.env.GTB_CLAUDE_BIN ?? 'claude', graceMs = 2000): CliRunner {
+export function defaultCliRunner(model?: string, bin = process.env.GTB_CLAUDE_BIN ?? 'claude', graceMs = 2000, drainMs = 200): CliRunner {
   const cwd = mkdtempSync(join(tmpdir(), 'gtb-llm-cli-'));
   return (prompt, system, signal) =>
     new Promise<CliRun>((resolve, reject) => {
@@ -194,7 +194,14 @@ export function defaultCliRunner(model?: string, bin = process.env.GTB_CLAUDE_BI
       let out = '';
       let err = '';
       let settled = false;
-      /** Signals the WHOLE process group (the child leads it), whether or not the parent is still alive. ESRCH is fine. */
+      let exited = false;
+      let killTimer: NodeJS.Timeout | undefined;
+      let drainTimer: NodeJS.Timeout | undefined;
+      /**
+       * Signals the WHOLE process group (the child leads it). Only used while the parent is alive or in the instant it
+       * exits, so the pgid is never a stale number (pid reuse). ESRCH is fine. POSIX only: on Windows there are no
+       * process groups and the fallback kills the parent only.
+       */
       const killGroup = (sig: NodeJS.Signals) => {
         try {
           if (child.pid !== undefined) process.kill(-child.pid, sig);
@@ -206,10 +213,11 @@ export function defaultCliRunner(model?: string, bin = process.env.GTB_CLAUDE_BI
           }
         }
       };
-      /** SIGTERM now, SIGKILL after the grace; never cancelled by the parent's exit (a descendant may outlive it). */
+      /** SIGTERM now; SIGKILL after the grace if the parent is still running (its exit handler SIGKILLs the group itself). */
       const reapGroup = () => {
+        if (exited) return;
         killGroup('SIGTERM');
-        setTimeout(() => killGroup('SIGKILL'), graceMs);
+        killTimer = setTimeout(() => !exited && killGroup('SIGKILL'), graceMs);
       };
       const cleanup = () => {
         signal.removeEventListener('abort', onAbort);
@@ -224,13 +232,7 @@ export function defaultCliRunner(model?: string, bin = process.env.GTB_CLAUDE_BI
         reapGroup();
         reject(e instanceof Error ? e : new Error(String(e)));
       };
-      const onAbort = () => fail(signal.reason ?? new Error('aborted'));
-      signal.addEventListener('abort', onAbort, { once: true });
-      child.stdout.on('data', (d: Buffer) => (out += d));
-      child.stderr.on('data', (d: Buffer) => (err += d));
-      child.stdin.on('error', (e) => fail(new Error(`claude stdin failed: ${e.message}`)));
-      child.on('error', fail);
-      child.on('close', (code) => {
+      const finish = (code: number | null) => {
         if (settled) return;
         if (code !== 0) return fail(new Error(`claude exited ${code}: ${err.slice(0, 300)}`));
         try {
@@ -238,7 +240,6 @@ export function defaultCliRunner(model?: string, bin = process.env.GTB_CLAUDE_BI
           const u = j.usage ?? {};
           settled = true;
           cleanup();
-          killGroup('SIGKILL'); // the parent finished: do not leave stray descendants behind
           resolve({
             text: j.result ?? '',
             costUsd: j.total_cost_usd,
@@ -248,6 +249,25 @@ export function defaultCliRunner(model?: string, bin = process.env.GTB_CLAUDE_BI
         } catch {
           fail(new Error(`claude gave unparseable output: ${out.slice(0, 200)}`));
         }
+      };
+      const onAbort = () => fail(signal.reason ?? new Error('aborted'));
+      signal.addEventListener('abort', onAbort, { once: true });
+      child.stdout.on('data', (d: Buffer) => (out += d));
+      child.stderr.on('data', (d: Buffer) => (err += d));
+      child.stdin.on('error', (e) => fail(new Error(`claude stdin failed: ${e.message}`)));
+      child.on('error', fail);
+      // 'exit' is independent of 'close' (which waits for every holder of the pipes): the moment the parent is gone,
+      // SIGKILL the group so no descendant outlives the turn, then give the pipes a short drain and finish with what
+      // the parent wrote. Idempotent with abort (settled/exited guards).
+      child.on('exit', (code) => {
+        exited = true;
+        clearTimeout(killTimer);
+        killGroup('SIGKILL');
+        if (!settled) drainTimer = setTimeout(() => finish(code), drainMs);
+      });
+      child.on('close', (code) => {
+        clearTimeout(drainTimer);
+        finish(code);
       });
       child.stdin.end(prompt);
     });

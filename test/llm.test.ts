@@ -49,7 +49,12 @@ describe('the prompt contains no knowledge of the game', () => {
     expect(findBanned('keep it in the ring for five seconds')).toEqual(expect.arrayContaining(['ring', 'five seconds']));
     expect(findBanned('hold it for 5 seconds')).toEqual(expect.arrayContaining(['hold', 'seconds']));
     expect(findBanned('move horizontally in a shape', ALLOWED_PHRASES)).toEqual(expect.arrayContaining(['horizontally', 'shape']));
-    expect(findBanned('timeout in seconds', ALLOWED_PHRASES)).toEqual([]); // only the exact unit phrase is allowlisted
+    // the allowlist is scoped to the timeout wording and matched at a boundary, never as a substring
+    expect(findBanned('win seconds', ALLOWED_PHRASES)).toEqual(expect.arrayContaining(['win', 'seconds']));
+    expect(findBanned('hold it for 5 seconds', ALLOWED_PHRASES)).toEqual(expect.arrayContaining(['hold', 'seconds']));
+    expect(findBanned('wait in seconds', ALLOWED_PHRASES)).toContain('seconds');
+    expect(findBanned('xtimeout_s, in seconds, y', ALLOWED_PHRASES)).toContain('seconds');
+    expect(findBanned('(timeout_s, in seconds, at most 30)', ALLOWED_PHRASES)).toEqual([]);
     expect(findBanned('wait_for_update then observe')).toEqual([]); // legitimate tool vocabulary is not a false positive
   });
   it('wait_for_update is described accurately, with its unit', () => {
@@ -508,6 +513,49 @@ describe('process-group kill', () => {
     await until(() => !alive(grand), 4000); // only the group SIGKILL after the grace can end it
     expect(alive(grand)).toBe(false);
   }, 20_000);
+});
+
+describe('CLI exit handling', () => {
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const until = async (f: () => boolean, ms = 4000) => {
+    const t0 = Date.now();
+    while (!f() && Date.now() - t0 < ms) await new Promise((r) => setTimeout(r, 25));
+  };
+  it('a parent that replies and exits while a SIGTERM-ignoring descendant holds stdout open resolves promptly and leaves no descendant', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gtb-hold-'));
+    const grandPid = join(dir, 'grand');
+    const bin = join(dir, 'fakeclaude');
+    writeFileSync(bin, `#!/bin/sh\nsh -c "trap '' TERM; echo \\$\\$ > ${grandPid}; while :; do sleep 0.1; done" &\ncat > /dev/null\nwhile [ ! -s ${grandPid} ]; do sleep 0.05; done\necho '{"result":"the reply","total_cost_usd":0.1}'\nexit 0\n`);
+    chmodSync(bin, 0o755);
+    const t0 = Date.now();
+    const r = await defaultCliRunner(undefined, bin, 5000, 200)('hi', 'sys', new AbortController().signal);
+    expect(r.text).toBe('the reply');
+    expect(Date.now() - t0).toBeLessThan(2500); // without 'exit' handling this waits for stdout to close, i.e. forever
+    const grand = Number(readFileSync(grandPid, 'utf8').trim());
+    await until(() => !alive(grand));
+    expect(alive(grand)).toBe(false);
+  }, 15_000);
+});
+
+describe('descriptor hygiene', () => {
+  const fds = () => readdirSync('/dev/fd').length;
+  it('the CLI closes the transcript when backend construction fails (invalid provider)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gtb-fd-'));
+    const base = join(root, 'data', 'transcripts');
+    const before = fds();
+    for (let i = 0; i < 15; i++) {
+      await expect(runLlmCli({ code: `AB${i}`, name: 'Ada', provider: 'bogus', url: 'http://127.0.0.1:1' }, { transcriptBase: base })).rejects.toThrow(/provider/);
+    }
+    expect(existsSync(join(base, 'Ada-AB0.log'))).toBe(true); // it was opened...
+    expect(fds() - before).toBeLessThan(5); // ...and closed: 15 leaked descriptors would show here
+  });
 });
 
 describe('transcript symlink safety', () => {

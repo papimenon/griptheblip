@@ -348,6 +348,10 @@ Options: `--provider anthropic|claude-cli`, `--model <id>`, `--max-turns 60`, `-
 
 **The banned-word guard is lexical.** It tokenizes on non-letters and checks a word/phrase list, so it catches `border_glow` or `hold_time` but not every paraphrase; a static review of `src/llm/prompt.ts` is the real control. The one allowlisted phrase is the unit wording `in seconds`.
 
+**Known limitations (security / platform).**
+* *Transcript path TOCTOU.* `O_NOFOLLOW` protects only the last path component, and Node's `fs` has no descriptor-relative traversal (that would need native code, which this repo does not add). A local attacker who can swap the ancestors of `data/transcripts` concurrently with the open could redirect a write. The threat model is a local attacker with write access to the project's data directory, who already owns the process's files; the symlink/realpath/`lstat` checks are defense in depth, not a sandbox.
+* *POSIX only.* The claude-cli backend kills the child's whole process group (`process.kill(-pid)`); Windows has no process groups, so the fallback kills the parent only and descendants may survive. This tool targets POSIX.
+
 **Honest limits.** It costs money or quota (every turn is a model call; a match is tens of turns per player). It is nondeterministic:
 two runs can differ completely. It is not guaranteed to win, or even to figure the game out; the point is that whatever it learns, it
 learns from the interface and its partner. `explore` is the one to use for regression checks; `llm` for evidence of open-ended discovery.

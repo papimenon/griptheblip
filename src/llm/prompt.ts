@@ -75,12 +75,16 @@ export const BANNED_WORDS = [
 ];
 export const BANNED_PHRASES = ['take turns', 'one at a time', 'wait for your partner', 'five seconds', 'one coordinate'];
 
-/** Neutral API wording that is legitimate even though it contains a banned token (a unit, not a hint). */
-export const ALLOWED_PHRASES = ['in seconds'];
+/**
+ * Neutral API wording that is legitimate although it contains a banned token (a unit, not a hint). Each entry is an
+ * exact context, matched only at a boundary, so `in seconds` is allowed solely inside the timeout wording
+ * ("timeout_s, in seconds,") and `win seconds` or `hold it for 5 seconds` are still caught.
+ */
+export const ALLOWED_PHRASES = ['timeout_s, in seconds,'];
 
 export function findBanned(text: string, allow: string[] = []): string[] {
   let t = text.toLowerCase();
-  for (const a of allow) t = t.split(a.toLowerCase()).join(' ');
+  for (const a of allow) t = t.replace(new RegExp(`(^|[^a-z0-9_])${a.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'g'), '$1 ');
   const tokens = t.split(/[^a-z]+/).filter(Boolean);
   const hits = new Set(tokens.filter((w) => BANNED_WORDS.includes(w)));
   const joined = ` ${tokens.join(' ')} `;

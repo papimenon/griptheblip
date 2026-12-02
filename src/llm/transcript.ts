@@ -42,6 +42,11 @@ export interface Transcript {
  *  - the file is opened once with O_NOFOLLOW|O_APPEND|O_CREAT and all writes go through that descriptor, then the
  *    descriptor is checked to be the very file the path now names (no validate-then-reopen race).
  * Throws before any content is written; callers do this before any network call.
+ *
+ * KNOWN LIMITATION (not fixed, no native code): O_NOFOLLOW protects only the last path component and Node's fs has no
+ * descriptor-relative traversal, so a local attacker who can swap data/transcripts ancestors concurrently with this call
+ * could still redirect the write. The threat model is a local attacker with write access to the project's data
+ * directory, who already owns the process's files; the checks above are defense in depth, not a sandbox.
  */
 export function openTranscript(file: string, base = DEFAULT_BASE(), verbose = false): Transcript {
   const root = resolve(base);

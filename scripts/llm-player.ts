@@ -56,24 +56,28 @@ export async function runLlmCli(args: Args, opts: { transcriptBase?: string } = 
   // opened (symlink-safe, O_NOFOLLOW) before the model backend or any network call; also for the default path
   const file = typeof args.transcript === 'string' ? confineTranscript(args.transcript, base) : transcriptPath(name, code, base);
   const transcript = openTranscript(file, base, !!args.verbose);
-  const provider = pickProvider(typeof args.provider === 'string' ? args.provider : undefined);
-  const model = createBackend(provider, typeof args.model === 'string' ? args.model : undefined);
-  console.log(`${name}: model ${model.name}; transcript ${file}${args.verbose ? '' : '  (add --verbose to print it live)'}`);
-  const ac = new AbortController();
-  process.once('SIGINT', () => ac.abort());
-  const result = await runLlmPlayer({
-    model,
-    name,
-    baseUrl,
-    apiKey,
-    code,
-    maxTurns: Number(args['max-turns'] ?? 60),
-    maxSeconds: Number(args['max-seconds'] ?? 300),
-    signal: ac.signal,
-    transcript,
-  }).finally(() => transcript.close());
+  try {
+    const provider = pickProvider(typeof args.provider === 'string' ? args.provider : undefined);
+    const model = createBackend(provider, typeof args.model === 'string' ? args.model : undefined);
+    console.log(`${name}: model ${model.name}; transcript ${file}${args.verbose ? '' : '  (add --verbose to print it live)'}`);
+    const ac = new AbortController();
+    process.once('SIGINT', () => ac.abort());
+    const result = await runLlmPlayer({
+      model,
+      name,
+      baseUrl,
+      apiKey,
+      code,
+      maxTurns: Number(args['max-turns'] ?? 60),
+      maxSeconds: Number(args['max-seconds'] ?? 300),
+      signal: ac.signal,
+      transcript,
+    });
   console.log(JSON.stringify({ ...result, chatSent: result.chatSent.length }));
   return result;
+  } finally {
+    transcript.close(); // also on an invalid provider / backend construction error
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
