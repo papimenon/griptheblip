@@ -1,0 +1,40 @@
+# Fly.io config for Grip the Blip. Deploy: fly deploy
+# Required secret (no default; the server refuses to start without it):
+#   fly secrets set GTB_API_KEYS="$(openssl rand -hex 24)"
+# Match state lives in process memory: run exactly ONE machine (do not `fly scale count` > 1).
+app = "griptheblip"
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "3000"
+  HOST = "0.0.0.0"
+  # Ephemeral without a volume (logs are lost on restart/redeploy). To keep them:
+  #   fly volumes create gtb_data --size 1   and add a [mounts] section (source="gtb_data", destination="/data").
+  GTB_LOG_DIR = "/data/matches"
+
+[http_service]
+  internal_port = 3000
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ["app"]
+
+  [http_service.concurrency]
+    type = "connections"
+    soft_limit = 200
+    hard_limit = 250
+
+  [[http_service.checks]]
+    grace_period = "10s"
+    interval = "30s"
+    method = "GET"
+    path = "/healthz"
+    timeout = "3s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
