@@ -41,8 +41,8 @@ export const STANDARD: GameConfig = {
   arena: { width: 100, height: 100 },
   blip: {
     radius: 1.5,
-    bounceJitterDeg: 20,
-    bounceSpeedJitter: 0.2,
+    bounceJitterDeg: 14,
+    bounceSpeedJitter: 0.15,
     speed: 12,
   },
   square: { size: 18, speed: 30, minStartDistance: 30 },

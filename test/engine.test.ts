@@ -264,7 +264,7 @@ describe('blip motion', () => {
     for (let i = 0; i < 30 * 600; i++) {
       eng.tick();
       // a bounce mirrors the blip back in by the overshoot, so it ends within one step of the wall
-      const r = eng.cfg.blip.radius + (12 * 1.25) / 30 + 1e-9;
+      const r = eng.cfg.blip.radius + (12 * 1.15) / 30 + 1e-9;
       const atWall =
         eng.blip.x <= r || eng.blip.x >= eng.cfg.arena.width - r ||
         eng.blip.y <= r || eng.blip.y >= eng.cfg.arena.height - r;
@@ -741,7 +741,7 @@ describe('replay bounds', () => {
 
 describe('bounce randomness', () => {
   it('varies speed per bounce within bounds and never compounds', () => {
-    const { eng } = mk({ blip: { speed: 12, bounceSpeedJitter: 0.2 }, round: { limitMs: 10_000_000 } }, 11);
+    const { eng } = mk({ blip: { speed: 12, bounceSpeedJitter: 0.15 }, round: { limitMs: 10_000_000 } }, 11);
     const steps = new Set<number>();
     let px = eng.blip.x;
     let py = eng.blip.y;
