@@ -24,6 +24,8 @@ interface Held {
   autoUpTick: number | null;
   /** tick at which this key went down */
   sinceTick: number;
+  /** a release that was requested early and is being delayed to a minimum press length; its 'up' event is logged when it actually happens */
+  deferredUp?: boolean;
 }
 
 type EventDraft = EngineEvent extends infer E ? (E extends { k: string } ? Omit<E, 'tick' | 'round'> : never) : never;
@@ -168,7 +170,7 @@ export class Engine {
       this.acquire(seat);
       const h = this.held[seat];
       // key auto-repeat / re-press of the same key keeps its original start
-      const since = h && h.input === input ? h.sinceTick : this.tickCount;
+      const since = h && h.input === input && h.autoUpTick === null ? h.sinceTick : this.tickCount;
       this.held[seat] = { input, autoUpTick: null, sinceTick: since };
     }
     return res;
@@ -185,9 +187,10 @@ export class Engine {
     if (this.tickCount >= endTick) {
       this.up(seat, input);
     } else {
-      this.emit({ k: 'up', seat, input });
+      // No 'up' event yet: it is logged when the delayed release happens, so replay (which applies logged
+      // events as they come) stretches the press identically.
       h.autoUpTick = endTick;
-      this.lastInputTick = this.tickCount;
+      h.deferredUp = true;
     }
   }
 
@@ -282,6 +285,7 @@ export class Engine {
     for (const seat of ['X', 'Y'] as const) {
       const h = this.held[seat];
       if (h && h.autoUpTick !== null && this.tickCount >= h.autoUpTick) {
+        if (h.deferredUp) this.emit({ k: 'up', seat, input: h.input });
         this.held[seat] = null;
         this.lastInputTick = this.tickCount;
       }

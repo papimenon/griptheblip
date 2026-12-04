@@ -235,18 +235,25 @@ describe('browser input from an agent', () => {
     join(match, 'b', 'human');
     const eng = match.engine!;
     const seat = a.seat!;
+    const axis = seat === 'X' ? 'x' : 'y';
+    eng.square.x = 50;
+    eng.square.y = 50;
+    const start = eng.square[axis];
+    const dir = eng.mapping[seat].A;
     match.input(a.id, 'A', 'down');
-    const start = eng.square[seat === 'X' ? 'x' : 'y'];
-    for (let i = 0; i < 20; i++) match.tickOnce(); // ~1 s later still held
-    const expected = eng.mapping[seat].A * eng.cfg.square.speed * 1;
-    const got = eng.square[seat === 'X' ? 'x' : 'y'] - start;
-    if (Math.abs(expected) < 1) throw new Error('bad mapping');
-    // either moved ~1 s worth, or was clamped at a wall in the right direction
-    expect(Math.sign(got) === Math.sign(expected) || got === 0).toBe(true);
-    expect(eng.held[seat]?.input).toBe('A');
+    const disp: number[] = [];
+    for (let k = 0; k < 4; k++) {
+      for (let i = 0; i < 10; i++) match.tickOnce(); // 4 x ~0.33 s held
+      disp.push(dir * (eng.square[axis] - start));
+    }
+    expect(disp[0]).toBeGreaterThan(5);
+    for (let k = 1; k < disp.length; k++) expect(disp[k]!).toBeGreaterThan(disp[k - 1]! + 5);
     expect(eng.held[seat]?.autoUpTick).toBeNull();
     match.input(a.id, 'A', 'up');
+    for (let i = 0; i < 2; i++) match.tickOnce();
+    const after = eng.square[axis];
     for (let i = 0; i < 20; i++) match.tickOnce();
+    expect(eng.square[axis]).toBe(after);
     expect(eng.held[seat]).toBeNull();
   });
 });
