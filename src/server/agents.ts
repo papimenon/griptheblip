@@ -77,7 +77,7 @@ export class AgentService {
       const status = r.error === 'expired' ? 410 : r.error === 'consumed' ? 409 : 404;
       throw new ApiError(status, r.error, `join code ${r.error.replace('_', ' ')}`);
     }
-    const res = r.match.addParticipant({ id: a.id, name: a.name, kind: 'agent', role: 'player' });
+    const res = r.match.addParticipant({ id: a.id, name: a.name, kind: 'agent', role: 'player', via: 'http' });
     if (!res.ok) throw new ApiError(409, res.error, `cannot join: ${res.error.replace('_', ' ')}`);
     return {
       match_id: r.match.id,

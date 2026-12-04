@@ -43,11 +43,10 @@ export class Engine {
   roundTicks = 0;
   totalPlayTicks = 0;
   /** debug stat: number of sharp turns the blip has taken */
-  sharpTurns = 0;
 
   mapping: Mapping = { X: { A: 1, B: -1 }, Y: { A: 1, B: -1 } };
   square = { x: 0, y: 0 };
-  blip = { x: 0, y: 0, heading: 0, angVel: 0, speedFactor: 1 };
+  blip = { x: 0, y: 0, heading: 0 };
 
   held: Record<Seat, Held | null> = { X: null, Y: null };
   holder: Seat | null = null;
@@ -97,8 +96,6 @@ export class Engine {
       x: margin + rng() * (cfg.arena.width - 2 * margin),
       y: margin + rng() * (cfg.arena.height - 2 * margin),
       heading: rng() * Math.PI * 2,
-      angVel: 0,
-      speedFactor: 1,
     };
     this.blip.x = clamp(this.blip.x, r, cfg.arena.width - r);
     this.blip.y = clamp(this.blip.y, r, cfg.arena.height - r);
@@ -317,47 +314,41 @@ export class Engine {
     }
   }
 
-  private gauss(): number {
-    return (this.rng() + this.rng() + this.rng() - 1.5) * 2;
-  }
-
+  /** Straight-line motion at constant speed; the heading only changes when a wall is hit. */
   private stepBlip(distanceOverride?: number): void {
     const { cfg, blip: b, dtSec } = this;
     const c = cfg.blip;
-    if (this.rng() < dtSec / c.sharpTurnEverySec) {
-      const mag = (c.sharpTurnMinDeg + this.rng() * (c.sharpTurnMaxDeg - c.sharpTurnMinDeg)) * (Math.PI / 180);
-      b.heading += (this.rng() < 0.5 ? -1 : 1) * mag;
-      this.sharpTurns += 1;
-    }
-    // Ornstein-Uhlenbeck angular velocity -> smooth wander
-    b.angVel += -1.5 * b.angVel * dtSec + c.wander * Math.sqrt(dtSec) * this.gauss();
-    b.heading += b.angVel * dtSec;
-    b.speedFactor += -0.8 * (b.speedFactor - 1) * dtSec + c.speedVariance * 1.2 * Math.sqrt(dtSec) * this.gauss();
-    b.speedFactor = clamp(b.speedFactor, 1 - c.speedVariance, 1 + c.speedVariance);
-
-    const dist = distanceOverride ?? c.speed * b.speedFactor * dtSec;
+    const dist = distanceOverride ?? c.speed * dtSec;
     b.x += Math.cos(b.heading) * dist;
     b.y += Math.sin(b.heading) * dist;
 
     const r = c.radius;
     const maxX = cfg.arena.width - r;
     const maxY = cfg.arena.height - r;
+    // inward direction on each axis that was hit (0 = that axis was not hit)
+    let sx = 0;
+    let sy = 0;
     if (b.x < r) {
-      b.x = 2 * r - b.x;
-      b.heading = Math.PI - b.heading;
+      b.x = r;
+      sx = 1;
     } else if (b.x > maxX) {
-      b.x = 2 * maxX - b.x;
-      b.heading = Math.PI - b.heading;
+      b.x = maxX;
+      sx = -1;
     }
     if (b.y < r) {
-      b.y = 2 * r - b.y;
-      b.heading = -b.heading;
+      b.y = r;
+      sy = 1;
     } else if (b.y > maxY) {
-      b.y = 2 * maxY - b.y;
-      b.heading = -b.heading;
+      b.y = maxY;
+      sy = -1;
     }
-    b.x = clamp(b.x, r, maxX);
-    b.y = clamp(b.y, r, maxY);
+    if (sx || sy) {
+      // random new direction pointing away from the wall(s); a corner leaves one quadrant
+      const theta = this.rng() * (Math.PI / 2);
+      const dx = sx || (this.rng() < 0.5 ? -1 : 1);
+      const dy = sy || (this.rng() < 0.5 ? -1 : 1);
+      b.heading = Math.atan2(dy * Math.sin(theta), dx * Math.cos(theta));
+    }
   }
 
   /** True when the whole blip (not just its centre) is inside the square. */

@@ -7,14 +7,6 @@ export interface GameConfig {
     radius: number;
     /** units / second in real-time mode */
     speed: number;
-    /** mean seconds between sharp turns */
-    sharpTurnEverySec: number;
-    /** smooth heading wander strength (std of angular-velocity noise, rad/s) */
-    wander: number;
-    /** speed varies within [1-speedVariance, 1+speedVariance] * speed */
-    speedVariance: number;
-    sharpTurnMinDeg: number;
-    sharpTurnMaxDeg: number;
   };
   square: { size: number; speed: number; minStartDistance: number };
   floor: { releaseMs: number; cooldownMs: number };
@@ -46,11 +38,6 @@ export const STANDARD: GameConfig = {
   blip: {
     radius: 1.5,
     speed: 12,
-    sharpTurnEverySec: 4,
-    wander: 1.0,
-    speedVariance: 0.3,
-    sharpTurnMinDeg: 60,
-    sharpTurnMaxDeg: 150,
   },
   square: { size: 18, speed: 30, minStartDistance: 30 },
   floor: { releaseMs: 300, cooldownMs: 150 },

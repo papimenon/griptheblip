@@ -241,11 +241,23 @@ describe('blip motion', () => {
     expect(secs).toBeGreaterThan(0);
   });
 
-  it('takes roughly one sharp turn every 4 seconds', () => {
+  it('moves in a straight line and only changes heading when it hits a wall', () => {
     const { eng } = mk({ blip: { speed: 12 }, round: { limitMs: 10_000_000 } }, 3);
-    ticks(eng, 30 * 1200);
-    expect(eng.sharpTurns).toBeGreaterThan(230);
-    expect(eng.sharpTurns).toBeLessThan(370);
+    let heading = eng.blip.heading;
+    let bounces = 0;
+    for (let i = 0; i < 30 * 600; i++) {
+      eng.tick();
+      const r = eng.cfg.blip.radius;
+      const atWall =
+        eng.blip.x <= r + 1e-9 || eng.blip.x >= eng.cfg.arena.width - r - 1e-9 ||
+        eng.blip.y <= r + 1e-9 || eng.blip.y >= eng.cfg.arena.height - r - 1e-9;
+      if (eng.blip.heading !== heading) {
+        expect(atWall).toBe(true);
+        bounces += 1;
+        heading = eng.blip.heading;
+      }
+    }
+    expect(bounces).toBeGreaterThan(10);
   });
 });
 

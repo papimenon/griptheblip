@@ -37,6 +37,8 @@ export interface Participant {
   handle: string;
   name: string;
   kind: ParticipantKind;
+  /** transport that created this participant; only websocket participants may rejoin over a websocket */
+  via: 'ws' | 'http';
   role: 'player' | 'spectator';
   seat: Seat | null;
   connected: boolean;
@@ -142,6 +144,7 @@ export class Match {
     kind: ParticipantKind;
     role: 'player' | 'spectator';
     id?: string;
+    via?: 'ws' | 'http';
   }): { ok: true; participant: Participant } | { ok: false; error: JoinError } {
     if (this.status === 'ended') return { ok: false, error: 'match_ended' };
     if (opts.role === 'player') {
@@ -153,6 +156,7 @@ export class Match {
       handle: opts.role === 'player' ? `p${++this.handleSeq.p}` : `s${++this.handleSeq.s}`,
       name: opts.name.slice(0, 40) || (opts.role === 'player' ? 'Player' : 'Spectator'),
       kind: opts.kind,
+      via: opts.via ?? 'ws',
       role: opts.role,
       seat: null,
       connected: true,
