@@ -2,7 +2,6 @@ export type Seat = 'X' | 'Y';
 export type InputName = 'A' | 'B';
 export type Phase = 'countdown' | 'playing' | 'won' | 'lost';
 export type Pace = 'realtime' | 'turn';
-export type PaceChoice = Pace | 'auto';
 export type FloorView = 'you' | 'partner' | 'free';
 
 /** What a participant can perceive. Deliberately has no axis, goal, target or velocity. */

@@ -10,7 +10,6 @@ import type {
   InputName,
   MatchResult,
   Pace,
-  PaceChoice,
   ParticipantKind,
   PlayerView,
   Seat,
@@ -58,7 +57,6 @@ export interface MatchOptions {
   id?: string;
   joinCode: string;
   cfg: GameConfig;
-  paceChoice?: PaceChoice;
   seed: number;
   clock?: Clock;
   logDir?: string | null;
@@ -89,7 +87,6 @@ export class Match {
   readonly spectatorToken = randomBytes(16).toString('base64url');
   readonly createdAt: number;
   readonly seed: number;
-  readonly paceChoice: PaceChoice;
   readonly chat: Chat;
   readonly log: EventLog;
   readonly participants = new Map<string, Participant>();
@@ -97,6 +94,7 @@ export class Match {
 
   status: MatchStatus = 'lobby';
   engine: Engine | null = null;
+  /** matches always run in real time (set when the match starts) */
   pace: Pace | null = null;
   startedAt: number | null = null;
   endedAt: number | null = null;
@@ -116,7 +114,6 @@ export class Match {
     this.joinCode = opts.joinCode;
     this.cfg = opts.cfg;
     this.seed = opts.seed;
-    this.paceChoice = opts.paceChoice ?? 'auto';
     this.clock = opts.clock ?? systemClock;
     this.autoTick = opts.autoTick ?? true;
     this.lobbyGraceMs = opts.lobbyGraceMs ?? 15_000;
@@ -129,7 +126,6 @@ export class Match {
       matchId: this.id,
       seed: this.seed,
       config: this.cfg,
-      paceChoice: this.paceChoice,
       createdAt: this.createdAt,
     });
   }
@@ -237,7 +233,7 @@ export class Match {
   }
 
   private releaseHeld(p: Participant): void {
-    if (this.engine && this.status === 'running' && this.pace === 'realtime' && p.seat) this.engine.releaseAll(p.seat);
+    if (this.engine && this.status === 'running' && p.seat) this.engine.releaseAll(p.seat);
   }
 
   /** Explicit leave. Lobby: free the slot. Running: the match is abandoned. */
@@ -273,8 +269,7 @@ export class Match {
     const aFirst = seatRng() < 0.5;
     a.seat = aFirst ? 'X' : 'Y';
     b.seat = aFirst ? 'Y' : 'X';
-    this.pace =
-      this.paceChoice === 'auto' ? (this.players.some((p) => p.kind === 'agent') ? 'turn' : 'realtime') : this.paceChoice;
+    this.pace = 'realtime';
     for (const q of this.participants.values()) this.clearGrace(q);
     this.status = 'running';
     this.startedAt = this.clock.now();
@@ -286,7 +281,7 @@ export class Match {
     });
     this.engine = new Engine(this.cfg, this.seed, this.pace, (e) => this.onEngineEvent(e));
     this.broadcastState();
-    if (this.pace === 'realtime' && this.autoTick) this.startLoop();
+    if (this.autoTick) this.startLoop();
   }
 
   private startLoop(): void {
@@ -418,14 +413,11 @@ export class Match {
     return p && p.role === 'player' ? p : null;
   }
 
-  /** Real-time key/button events from browsers. Turn-paced: a key-down becomes one tap action. */
+  /** Real-time key/button events from browsers. */
   input(id: string, input: InputName, state: 'down' | 'up'): PressResult | null {
     const p = this.playerOf(id);
     if (!p || !p.seat || !this.engine || this.status !== 'running') return null;
     this.touch();
-    if (this.pace === 'turn') {
-      return state === 'down' ? this.press(id, input, this.cfg.turn.tapMs) : null;
-    }
     if (state === 'down') {
       const r = this.engine.down(p.seat, input);
       return { accepted: r.accepted, ...(r.reason ? { reason: r.reason } : {}), durationMs: 0 };
@@ -434,7 +426,7 @@ export class Match {
     return null;
   }
 
-  /** Timed press (agent verb; also used for turn-paced taps). */
+  /** Timed press (agent verb). */
   press(id: string, input: InputName, durationMs: number): PressResult {
     const p = this.playerOf(id);
     if (!p || !p.seat) return { accepted: false, reason: 'not_a_player', durationMs };
@@ -451,14 +443,7 @@ export class Match {
     }
     p.pressTimes.push(now);
     this.touch();
-    const r =
-      this.pace === 'turn'
-        ? this.engine.simulateAction(p.seat, input, durationMs)
-        : this.engine.pressFor(p.seat, input, durationMs);
-    if (this.pace === 'turn') {
-      this.broadcastState();
-      this.checkEnd();
-    }
+    const r = this.engine.pressFor(p.seat, input, durationMs);
     return { accepted: r.accepted, ...(r.reason ? { reason: r.reason } : {}), durationMs };
   }
 

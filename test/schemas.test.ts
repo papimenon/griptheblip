@@ -42,8 +42,8 @@ describe('shared schemas', () => {
 
   it('create-match fields are type-checked', () => {
     expect(createMatchSchema.safeParse({}).success).toBe(true);
-    expect(createMatchSchema.safeParse({ preset: 'hard', chat: false, pace: 'turn' }).success).toBe(true);
-    for (const b of [{ preset: null }, { preset: 'nope' }, { chat: 'yes' }, { pace: 5 }]) {
+    expect(createMatchSchema.safeParse({ preset: 'hard', chat: false, }).success).toBe(true);
+    for (const b of [{ preset: null }, { preset: 'nope' }, { chat: 'yes' }]) {
       expect(createMatchSchema.safeParse(b).success).toBe(false);
     }
   });

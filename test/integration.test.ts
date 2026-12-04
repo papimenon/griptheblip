@@ -131,7 +131,7 @@ describe('self-declared participant kind over WebSocket', () => {
 
 describe('real-time match: two browser (WebSocket) clients + spectator', () => {
   it('plays to a win with a scripted solver, with a replayable log', async () => {
-    const m = await createMatch(app.url, 'easy', { pace: 'realtime' });
+    const m = await createMatch(app.url, 'easy');
     const a = await WsPlayer.connect(app.url, m.joinCode, 'player', 'Ann');
     // the player code is NOT a spectator capability; the separate token is
     const noSpec = await WsPlayer.connect(app.url, m.joinCode, 'spectator', 'Mallory');
@@ -203,7 +203,7 @@ describe('real-time match: two browser (WebSocket) clients + spectator', () => {
   }, 120_000);
 });
 
-describe('turn-paced match: two HTTP agents', () => {
+describe('real-time match: two HTTP agents', () => {
   it('both agents learn the controls by probing and win; log is replayable', async () => {
     const m = await createMatch(app.url, 'easy');
     const logs: string[] = [];
@@ -216,20 +216,20 @@ describe('turn-paced match: two HTTP agents', () => {
     expect(r1.presses + r2.presses).toBeGreaterThan(10);
     const { events } = (await (await fetch(`${app.url}/api/matches/${m.matchId}/log`)).json()) as { events: ({ k: string } & Record<string, unknown>)[] };
     const meta = events.find((e) => e.k === 'meta') as unknown as { seed: number; config: never };
-    const start = events.find((e) => e.k === 'start') as unknown as { pace: 'turn'; seats: Record<string, { kind: string }> };
-    expect(start.pace).toBe('turn');
+    const start = events.find((e) => e.k === 'start') as unknown as { pace: 'realtime'; seats: Record<string, { kind: string }> };
+    expect(start.pace).toBe('realtime');
     // agent ids are bearer-style capabilities: never in the public log
     expect(JSON.stringify(events)).not.toContain(r1.agentId);
     expect(JSON.stringify(events)).not.toContain(r2.agentId);
-    // the turn-paced match began with a countdown of game time
+    // the match began with a countdown
     expect(events.find((e) => e.k === 'round_start')).toMatchObject({ countdownMs: 3000 });
     expect(Object.values(start.seats).map((s) => s.kind)).toEqual(['agent', 'agent']);
+    const end = events.find((e) => e.k === 'end') as unknown as { tick: number };
     const engineEvents = events.filter((e) => 'tick' in e && e.k !== 'chat' && e.k !== 'end') as unknown as EngineEvent[];
-    const rep = new Replayer({ seed: meta.seed, pace: 'turn', config: meta.config }, engineEvents);
+    const rep = new Replayer({ seed: meta.seed, pace: 'realtime', config: meta.config }, engineEvents, end.tick);
     rep.runToEnd();
     expect(rep.engine.phase).toBe('won');
     expect(rep.events).toEqual(engineEvents);
-    expect(engineEvents.filter((e) => e.k === 'action').length).toBeGreaterThan(10);
   }, 120_000);
 });
 
@@ -248,7 +248,7 @@ describe('agent HTTP API', () => {
     (await (await call('observe', { agent_id: agentId, match_id: matchId })).json()) as Record<string, any>;
 
   it('observe returns only perceivable fields and labels partner chat; press reports floor rejection', async () => {
-    const m = await createMatch(app.url, 'standard', { pace: 'turn' });
+    const m = await createMatch(app.url, 'standard');
     const reg = async (n: string) => ((await (await call('register_agent', { display_name: n })).json()) as { agent_id: string }).agent_id;
     const [a, b] = [await reg('A1'), await reg('B1')];
     const ja = (await (await call('join_match', { agent_id: a, join_code: m.joinCode })).json()) as Record<string, unknown>;
@@ -257,16 +257,13 @@ describe('agent HTTP API', () => {
     expect(early.status).toBe('waiting_for_partner');
     await call('join_match', { agent_id: b, join_code: m.joinCode });
 
-    // turn-paced matches start with a 3 s countdown of game time: inputs are ignored, action time passes
+    // matches start with a 3 s countdown: inputs are ignored until it ends
     const early2 = (await (await call('observe', { agent_id: a, match_id: m.matchId })).json()) as Record<string, any>;
     expect(early2.status).toBe('countdown');
     const cd = (await (await call('press', { agent_id: a, match_id: m.matchId, input: 'A', duration_ms: 1000 })).json()) as Record<string, any>;
     expect(cd).toMatchObject({ accepted: false, reason: 'not_playing' });
-    expect(cd.snapshot.countdown_s).toBeLessThan(3);
-    for (let i = 0; i < 6 && (await observe(a, m.matchId)).status === 'countdown'; i++) {
-      await call('press', { agent_id: b, match_id: m.matchId, input: 'A', duration_ms: 1000 });
-      await sleep(210); // stay under the 5 presses/s limit
-    }
+    expect(cd.snapshot.countdown_s).toBeLessThanOrEqual(3);
+    for (let i = 0; i < 40 && (await observe(a, m.matchId)).status === 'countdown'; i++) await sleep(150);
     expect((await observe(a, m.matchId)).status).toBe('playing');
 
     const obs = (await (await call('observe', { agent_id: a, match_id: m.matchId })).json()) as Record<string, unknown>;
@@ -290,7 +287,6 @@ describe('agent HTTP API', () => {
     expect(p1.snapshot.floor).toBe('you');
     const p2 = (await (await call('press', { agent_id: b, match_id: m.matchId, input: 'A', duration_ms: 100 })).json()) as Record<string, any>;
     expect(p2).toMatchObject({ accepted: false, reason: 'floor_held' });
-    expect(['free', 'partner']).toContain(p2.snapshot.floor); // the rejected action still costs a drift step
     expect((await call('press', { agent_id: a, match_id: m.matchId, input: 'C', duration_ms: 100 })).status).toBe(400);
     expect((await call('press', { agent_id: a, match_id: m.matchId, input: 'A', duration_ms: 5000 })).status).toBe(400);
 
@@ -405,7 +401,7 @@ describe('losing: all three rounds fail', () => {
   const hopeless = (extra: object = {}) => ({ square: { size: 3 }, ...extra });
 
   it('real-time: two WebSocket players and a spectator all see round 1..3 and then a loss', async () => {
-    const m = app.manager.create({ pace: 'realtime', overrides: hopeless({ round: { countdownMs: 300, limitMs: 1000 } }) });
+    const m = app.manager.create({ overrides: hopeless({ round: { countdownMs: 300, limitMs: 1000 } }) });
     const a = await WsPlayer.connect(app.url, m.joinCode, 'player', 'Ann');
     const b = await WsPlayer.connect(app.url, m.joinCode, 'player', 'Bea');
     const spec = await WsPlayer.connect(app.url, m.spectatorToken, 'spectator', 'Sam');
@@ -435,7 +431,7 @@ describe('losing: all three rounds fail', () => {
     for (const c of [a, b, spec]) c.close();
   }, 60_000);
 
-  it('turn-paced: two HTTP bots finish with a loss instead of hanging', async () => {
+  it('two HTTP bots finish with a loss instead of hanging', async () => {
     const m = app.manager.create({ overrides: hopeless({ round: { limitMs: 4000 } }) });
     const [r1, r2] = await Promise.all([
       runBot({ baseUrl: app.url, apiKey: KEY, strategy: 'scripted', name: 'L1', code: m.joinCode, maxSeconds: 60 }),
@@ -454,7 +450,8 @@ describe('losing: all three rounds fail', () => {
     const meta = events.find((e) => e.k === 'meta') as unknown as { seed: number; config: never };
     const engineEvents = events.filter((e) => 'tick' in e && e.k !== 'chat' && e.k !== 'end') as unknown as EngineEvent[];
     expect(engineEvents.filter((e) => e.k === 'round_start')).toHaveLength(3);
-    const rep = new Replayer({ seed: meta.seed, pace: 'turn', config: meta.config }, engineEvents);
+    const end = events.find((e) => e.k === 'end') as unknown as { tick: number };
+    const rep = new Replayer({ seed: meta.seed, pace: 'realtime', config: meta.config }, engineEvents, end.tick);
     rep.runToEnd();
     expect(rep.engine.phase).toBe('lost');
     expect(rep.events).toEqual(engineEvents);

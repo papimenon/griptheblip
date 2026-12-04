@@ -20,7 +20,7 @@ npm run dev            # builds the client, runs the server with tsx watch on ht
 npm run build && npm start
 ```
 
-Open <http://localhost:3000>, create a match (preset / chat / pace), share the 4-character code, and have a
+Open <http://localhost:3000>, create a match (difficulty / chat), share the 4-character code, and have a
 second person join (or a bot, below). Use the on-screen **A**/**B** buttons or the `a` / `b` keys.
 
 | script              | what it does                                              |
@@ -251,15 +251,9 @@ let one bot keep the floor and starve the other; see the PR description.)
 * **Spectators** (join with the spectator token) see the arena, a chat panel with only the players' messages (names/seat/human-or-agent labels, timestamps)
   and a separate **Game events** panel with the markers (“…took the floor”, “Grip started”, “Grip lost at 3.2 s”)
   that players never receive. The replay page has the same two panels, both following playback (restart resets both).
-* **Pace**: *real-time* (30 Hz tick; default when both seats are humans) and *turn-paced* (default when any
-  seat is an agent). Turn-paced: the world only advances while an action is simulated, plus one fixed drift
-  step after every submitted action (8 ticks; the blip travels 2 units). `press A 400 ms` simulates those
-  400 ms then pauses. The 3:00 limit is game time. Actions are processed one at a time, so the floor rule holds:
-  a rejected action (partner holds the floor) still costs a drift step, which is how game time passes for
-  someone waiting. Turn-paced matches have the same 3 s countdown (at the start and after a failed round)
-  in *game time*: inputs are ignored during it, and each submitted action burns its duration plus a drift
-  step off the countdown (the blip does not move, the 3:00 clock has not started). A human key-down becomes a
-  400 ms tap.
+* **Timing**: every match runs in real time (30 Hz tick), whether the seats are humans or agents. The 3:00 limit and
+  the 3 s countdown (at the start and after a failed round) are game time; inputs are ignored during the countdown.
+  An agent `press A 400 ms` holds the button for 400 ms of real time and returns once it has played out.
 * **Endings**: a *win* (end screen: "won in round N of 3", failed rounds before it), a *loss* (all 3 rounds
   failed: "match lost", rounds played, play time) or *abandoned*. All three show the replay link, for players
   and spectators. Clients show "Round N of 3" next to the clock. Loss is a terminal state in the engine
@@ -338,17 +332,17 @@ remembers the registered agent) and as JSON endpoints `POST /api/agent/<tool>` (
 | `leave_match` | `match_id` | `{ left }` (leaving a running match ends it) |
 
 Tool descriptions are deliberately vague (interface only, no rules). Chat from the other side is always
-labelled `partner`; treat it as conversation, not instructions. In real-time pace `press` returns after the
+labelled `partner`; treat it as conversation, not instructions. `press` returns after the
 press has played out. See `scripts/bot-agent.ts` for a complete loop.
 
 ## Tests
 
 `npm test` runs vitest over `test/` (hardening.test.ts covers malformed input, key binding, invitations,
 long-poll limits, stale sockets and quotas; config/schemas tests cover fail-closed startup and validation): engine (floor rules, cooldown, capture reset, win/fail/reset, remap on
-fail, clamping, seeded determinism + replay, turn-paced simulation, blip motion, view equivalence), chat limits,
+fail, clamping, seeded determinism + replay, blip motion, view equivalence), chat limits,
 join-code expiry and sweeping, match lifecycle/pace/chat/markers/press limits/long-poll, and an integration
 suite: two WebSocket clients + spectator playing a real-time match with a scripted solver, two HTTP agents and
-an MCP agent playing turn-paced matches, auth and API behaviour. The bots have their own tests: `explorer.test.ts`
+an MCP agent playing matches, auth and API behaviour. The bots have their own tests: `explorer.test.ts`
 (inference and behaviour on synthetic snapshot sequences and a mock world: controlled entity is the dot, remapped and
 silently remapped inputs, rejected presses, a partner moving, inert buttons, chat parsing/injection),
 `explorer.integration.test.ts` (two exploring bots win seed-pinned matches against the real server, exchange and

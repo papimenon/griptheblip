@@ -54,19 +54,12 @@ describe('match lifecycle', () => {
     expect(match.addParticipant({ name: 's', kind: 'human', role: 'spectator' }).ok).toBe(true);
   });
 
-  it('pace: both humans => real-time; any agent => turn-paced; explicit choice wins', () => {
-    const cases: [string, 'human' | 'agent', 'human' | 'agent', 'auto' | 'realtime' | 'turn', string][] = [
-      ['hh', 'human', 'human', 'auto', 'realtime'],
-      ['ha', 'human', 'agent', 'auto', 'turn'],
-      ['aa', 'agent', 'agent', 'auto', 'turn'],
-      ['hh-turn', 'human', 'human', 'turn', 'turn'],
-      ['ha-rt', 'human', 'agent', 'realtime', 'realtime'],
-    ];
-    for (const [, k1, k2, choice, expected] of cases) {
-      const { match } = setup({ pace: choice });
-      join(match, 'a', k1);
-      join(match, 'b', k2);
-      expect(match.pace).toBe(expected);
+  it('every match runs in real time, whether the seats are humans or agents', () => {
+    for (const kinds of [['human', 'human'], ['human', 'agent'], ['agent', 'agent']] as const) {
+      const { match } = setup();
+      join(match, 'a', kinds[0]);
+      join(match, 'b', kinds[1]);
+      expect(match.pace).toBe('realtime');
       match.dispose();
     }
   });
@@ -84,7 +77,7 @@ describe('match lifecycle', () => {
   });
 
   it('a win ends the match and records result + replay link', () => {
-    const { match } = setup({ pace: 'realtime' });
+    const { match } = setup();
     const a = join(match, 'a');
     const b = join(match, 'b');
     const e = match.engine!;
@@ -162,7 +155,7 @@ describe('chat in a match', () => {
 
 describe('spectator event markers (never sent to players)', () => {
   it('reports floor and grip events to spectators only', () => {
-    const { match } = setup({ pace: 'realtime' });
+    const { match } = setup();
     const a = join(match, 'Ann');
     const b = join(match, 'Bea');
     const s = join(match, 'Sam', 'human', 'spectator');
@@ -189,7 +182,7 @@ describe('spectator event markers (never sent to players)', () => {
 
 describe('press (agent verb)', () => {
   it('is rate limited to 5 per second per participant', () => {
-    const { match, clock } = setup({ pace: 'turn' });
+    const { match, clock } = setup();
     const a = join(match, 'a', 'agent');
     join(match, 'b', 'agent');
     const results = Array.from({ length: 7 }, () => match.press(a.id, 'A', 50));
@@ -201,24 +194,13 @@ describe('press (agent verb)', () => {
   });
 
   it('validates input and duration', () => {
-    const { match } = setup({ pace: 'turn' });
+    const { match } = setup();
     const a = join(match, 'a', 'agent');
     join(match, 'b', 'agent');
     expect(match.press(a.id, 'C' as 'A', 100).reason).toBe('invalid_input');
     expect(match.press(a.id, 'A', 49).reason).toBe('invalid_duration');
     expect(match.press(a.id, 'A', 1001).reason).toBe('invalid_duration');
     expect(match.press(a.id, 'A', 1000).accepted).toBe(true);
-  });
-
-  it('turn-paced: a human key-down becomes a fixed-length tap; key-up is ignored', () => {
-    const { match } = setup({ pace: 'turn' });
-    const a = join(match, 'a', 'human');
-    join(match, 'b', 'agent');
-    const eng = match.engine!;
-    const t0 = eng.tickCount;
-    expect(match.input(a.id, 'A', 'down')?.accepted).toBe(true);
-    expect(eng.tickCount - t0).toBe(12 + eng.cfg.turn.driftTicks);
-    expect(match.input(a.id, 'A', 'up')).toBeNull();
   });
 });
 
@@ -227,7 +209,7 @@ describe('wait_for_update after the match is over', () => {
   const fast = (p: Promise<unknown>) => Promise.race([p, new Promise((r) => setTimeout(() => r('TIMED_OUT'), 1500))]);
 
   it('two concurrent polls both get match_ended (the first one must not consume it)', async () => {
-    const { match } = setup({ pace: 'turn' });
+    const { match } = setup();
     const a = join(match, 'a', 'agent');
     join(match, 'b', 'agent');
     const polls = [match.waitForUpdate(a.id, 5000), match.waitForUpdate(a.id, 5000), match.waitForUpdate(a.id, 5000)];
@@ -236,7 +218,7 @@ describe('wait_for_update after the match is over', () => {
   });
 
   it('polls that arrive after the end return match_ended immediately, every time', async () => {
-    const { match } = setup({ pace: 'turn' });
+    const { match } = setup();
     const a = join(match, 'a', 'agent');
     const b = join(match, 'b', 'agent');
     const first = match.waitForUpdate(a.id, 5000);
@@ -250,7 +232,7 @@ describe('wait_for_update after the match is over', () => {
 
   it('works for a loss and for a win, with concurrent and late polls', async () => {
     // loss (real-time, driven by ticks)
-    const lost = setup({ pace: 'realtime', overrides: lossy });
+    const lost = setup({ overrides: lossy });
     const a = join(lost.match, 'a');
     join(lost.match, 'b');
     const early = [lost.match.waitForUpdate(a.id, 5000), lost.match.waitForUpdate(a.id, 5000)];
@@ -259,7 +241,7 @@ describe('wait_for_update after the match is over', () => {
     expect(await fast(Promise.all(early))).toEqual([['match_ended'], ['match_ended']]);
     expect(await fast(lost.match.waitForUpdate(a.id, 60_000))).toEqual(['match_ended']);
     // win
-    const won = setup({ pace: 'realtime', overrides: { blip: { speed: 0 }, round: { countdownMs: 0 } } });
+    const won = setup({ overrides: { blip: { speed: 0 }, round: { countdownMs: 0 } } });
     const w = join(won.match, 'a');
     join(won.match, 'b');
     const e = won.match.engine!;
@@ -274,7 +256,7 @@ describe('wait_for_update after the match is over', () => {
   });
 
   it('still reports other updates alongside match_ended, and an aborted poll stays empty', async () => {
-    const { match } = setup({ pace: 'turn' });
+    const { match } = setup();
     const a = join(match, 'a', 'agent');
     const b = join(match, 'b', 'agent');
     match.say(b.id, 'gg');
@@ -289,7 +271,7 @@ describe('wait_for_update after the match is over', () => {
 
 describe('wait_for_update', () => {
   it('returns immediately with partner_moved when the partner acted, and times out otherwise', async () => {
-    const { match } = setup({ pace: 'turn' });
+    const { match } = setup();
     const a = join(match, 'a', 'agent');
     const b = join(match, 'b', 'agent');
     expect(await match.waitForUpdate(a.id, 20)).toEqual([]);
@@ -299,7 +281,7 @@ describe('wait_for_update', () => {
   });
 
   it('wakes a pending long-poll when the partner speaks', async () => {
-    const { match } = setup({ pace: 'turn' });
+    const { match } = setup();
     const a = join(match, 'a', 'agent');
     const b = join(match, 'b', 'agent');
     const waiting = match.waitForUpdate(a.id, 5000);
@@ -308,7 +290,7 @@ describe('wait_for_update', () => {
   });
 
   it('reports match_ended', async () => {
-    const { match } = setup({ pace: 'turn' });
+    const { match } = setup();
     const a = join(match, 'a', 'agent');
     join(match, 'b', 'agent');
     const waiting = match.waitForUpdate(a.id, 5000);
@@ -319,7 +301,7 @@ describe('wait_for_update', () => {
 
 describe('log redaction', () => {
   it('never writes participant ids (capabilities) to the log; uses public handles', () => {
-    const { match } = setup({ pace: 'turn' });
+    const { match } = setup();
     const a = join(match, 'Ann', 'agent');
     const b = join(match, 'Bea', 'human');
     match.say(a.id, 'hello');
@@ -337,7 +319,7 @@ describe('log redaction', () => {
 
 describe('connection generations (stale sockets)', () => {
   it('a newer connection supersedes and closes the old one; the stale close does not clear the new one', () => {
-    const { match } = setup({ pace: 'realtime' });
+    const { match } = setup();
     const a = join(match, 'a');
     join(match, 'b');
     const got1: ServerMsg[] = [];
@@ -361,7 +343,7 @@ describe('connection generations (stale sockets)', () => {
   });
 
   it('takeover releases inputs the previous connection was holding', () => {
-    const { match } = setup({ pace: 'realtime' });
+    const { match } = setup();
     const a = join(match, 'a');
     join(match, 'b');
     match.engine!.phase = 'playing';
@@ -387,7 +369,7 @@ describe('connection generations (stale sockets)', () => {
   });
 
   it('a stale disconnect must not release inputs held by the new connection', () => {
-    const { match } = setup({ pace: 'realtime' });
+    const { match } = setup();
     const a = join(match, 'a');
     join(match, 'b');
     match.engine!.phase = 'playing';
@@ -403,7 +385,7 @@ describe('connection generations (stale sockets)', () => {
 describe('abandoned match replay', () => {
   it('replaying an abandoned real-time match stops at the recorded end tick', async () => {
     const { Replayer } = await import('../src/engine/replay');
-    const { match } = setup({ pace: 'realtime', overrides: { blip: { speed: 5 }, round: { countdownMs: 0 } } });
+    const { match } = setup({ overrides: { blip: { speed: 5 }, round: { countdownMs: 0 } } });
     const a = join(match, 'a');
     join(match, 'b');
     for (let i = 0; i < 20; i++) match.tickOnce();
@@ -427,7 +409,7 @@ describe('lobby seats on disconnect', () => {
   const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
   const mk = (graceMs: number) => {
     const mgr = new MatchManager({ autoTick: false, lobbyGraceMs: graceMs });
-    return { mgr, match: mgr.create({ pace: 'realtime' }) };
+    return { mgr, match: mgr.create() };
   };
 
   it('frees the seat of a player who closes the tab before the match starts, so the code works again', async () => {
@@ -500,7 +482,7 @@ describe('three rounds, then lost (match level)', () => {
 
   it('real-time: ends as a loss after round 3 fails, with result, markers, notifications and log', async () => {
     const { Replayer } = await import('../src/engine/replay');
-    const { match } = setup({ pace: 'realtime', overrides: lossy });
+    const { match } = setup({ overrides: lossy });
     const a = join(match, 'Ann');
     const b = join(match, 'Bea');
     const s = join(match, 'Sam', 'human', 'spectator');
@@ -545,24 +527,8 @@ describe('three rounds, then lost (match level)', () => {
     expect(rep.events).toEqual(events);
   });
 
-  it('turn-paced: the same three-round loss through press()', async () => {
-    const { match, clock } = setup({ pace: 'turn', overrides: lossy });
-    const a = join(match, 'a', 'agent');
-    const b = join(match, 'b', 'agent');
-    let n = 0;
-    while (match.status === 'running' && n++ < 300) {
-      match.press(n % 2 ? a.id : b.id, 'A', 300);
-      clock.advance(250); // stay under the per-participant press limit
-    }
-    expect(match.status).toBe('ended');
-    expect(match.result).toMatchObject({ result: 'lost', round: 3, roundsTotal: 3, failedRounds: 3 });
-    expect(await match.waitForUpdate(a.id, 10)).toContain('match_ended');
-    expect(match.view(a.id)).toMatchObject({ status: 'lost', round: 3 });
-    expect(match.press(a.id, 'A', 100).reason).toBe('not_running');
-  });
-
   it('a win in round 2 ends the match as a win and reports the failed round', () => {
-    const { match } = setup({ pace: 'realtime', overrides: { blip: { speed: 0 }, round: { countdownMs: 0, limitMs: 6000 }, capture: { holdToWinMs: 1000 } } });
+    const { match } = setup({ overrides: { blip: { speed: 0 }, round: { countdownMs: 0, limitMs: 6000 }, capture: { holdToWinMs: 1000 } } });
     join(match, 'a');
     join(match, 'b');
     for (let i = 0; i < 6 * 30; i++) match.tickOnce(); // round 1 fails
