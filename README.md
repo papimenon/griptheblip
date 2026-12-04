@@ -209,8 +209,8 @@ let one bot keep the floor and starve the other; see the PR description.)
 
 ## Rules as implemented
 
-* Arena 100×100. Blip radius 1.5, 12 u/s, smooth noise wander (Ornstein–Uhlenbeck heading + speed drift),
-  ~1 sharp turn per 4 s, bounces off walls, never teleports. Square 18/side, 30 u/s, random start ≥30 away
+* Arena 100×100. Blip radius 1.5, 12 u/s, constant speed in a straight line;
+  it changes direction only when it hits a wall (then it leaves in a random direction), never teleports. Square 18/side, 30 u/s, random start ≥30 away
   from the blip, clamped to the arena.
 * Seats X/Y: A/B move the square along one axis each (left/right or up/down). Seat assignment and the
   A/B→direction mapping are random; the mapping is re-randomized at the start of every failed round.

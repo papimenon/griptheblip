@@ -37,7 +37,7 @@ class WsPlayer {
   private constructor(readonly ws: WebSocket) {}
 
   /** `codeOrToken` is the player join code, or the spectator token when role is 'spectator'. */
-  static async connect(baseUrl: string, codeOrToken: string, role: 'player' | 'spectator', name: string): Promise<WsPlayer> {
+  static async connect(baseUrl: string, codeOrToken: string, role: 'player' | 'spectator', name: string, kind?: 'human' | 'agent'): Promise<WsPlayer> {
     const ws = new WebSocket(baseUrl.replace('http', 'ws') + '/ws');
     const p = new WsPlayer(ws);
     ws.on('message', (d) => {
@@ -51,7 +51,7 @@ class WsPlayer {
       ws.once('open', () => res());
       ws.once('error', rej);
     });
-    ws.send(JSON.stringify(role === 'player' ? { t: 'join', code: codeOrToken, name } : { t: 'spectate', token: codeOrToken, name }));
+    ws.send(JSON.stringify(role === 'player' ? { t: 'join', code: codeOrToken, name, kind } : { t: 'spectate', token: codeOrToken, name, kind }));
     await p.waitFor((m) => m.t === 'joined' || m.t === 'error');
     return p;
   }
@@ -110,6 +110,24 @@ class WsPlayer {
 
 const post = (path: string, body: object, headers: Record<string, string> = {}) =>
   fetch(app.url + path, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+
+describe('self-declared participant kind over WebSocket', () => {
+  it('records agent vs human in the log (defaulting to human) and pace follows', async () => {
+    const m = await createMatch(app.url, 'easy');
+    const a = await WsPlayer.connect(app.url, m.joinCode, 'player', 'Robo', 'agent');
+    const b = await WsPlayer.connect(app.url, m.joinCode, 'player', 'Bea');
+    const spec = await WsPlayer.connect(app.url, m.spectatorToken, 'spectator', 'Sam', 'human');
+    await a.waitFor((x) => x.t === 'state');
+    a.ws.send(JSON.stringify({ t: 'chat', text: 'hi' }));
+    b.ws.send(JSON.stringify({ t: 'chat', text: 'hello' }));
+    await spec.waitFor((x) => x.t === 'schat' && x.entry.text === 'hello');
+    const entries = spec.msgs.filter((x): x is Extract<ServerMsg, { t: 'schat' }> => x.t === 'schat').map((x) => [x.entry.text, x.entry.kind]);
+    expect(entries).toEqual(expect.arrayContaining([['hi', 'agent'], ['hello', 'human']]));
+    spec.close();
+    a.close();
+    b.close();
+  });
+});
 
 describe('real-time match: two browser (WebSocket) clients + spectator', () => {
   it('plays to a win with a scripted solver, with a replayable log', async () => {

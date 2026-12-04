@@ -79,9 +79,8 @@ async function createMatch(): Promise<void> {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
-      preset: ($('preset') as HTMLSelectElement).value,
+      preset: ($('difficulty') as HTMLSelectElement).value,
       chat: ($('chat-default') as HTMLInputElement).checked,
-      pace: ($('pace') as HTMLSelectElement).value,
     }),
   });
   if (!res.ok) return lobbyError('Could not create a match.');
@@ -103,17 +102,22 @@ async function createMatch(): Promise<void> {
   join(m.joinCode, name);
 }
 
+/** whether the person at this keyboard is a human or an agent driving the browser */
+function kind(): 'human' | 'agent' {
+  return ($('player-kind') as HTMLSelectElement).value === 'agent' ? 'agent' : 'human';
+}
+
 function join(code: string, name: string): void {
   sound.unlock();
   role = 'player';
   joinCode = code.toUpperCase();
-  connect(() => send({ t: 'join', code: joinCode, name }));
+  connect(() => send({ t: 'join', code: joinCode, name, kind: kind() }));
 }
 
 function spectate(token: string, name: string): void {
   sound.unlock();
   role = 'spectator';
-  connect(() => send({ t: 'spectate', token: token.trim(), name }));
+  connect(() => send({ t: 'spectate', token: token.trim(), name, kind: kind() }));
 }
 
 $('create').addEventListener('click', () => void createMatch());

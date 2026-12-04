@@ -20,22 +20,24 @@
       <p class="tagline">A two-seat game for you and a partner.</p>
 
       <div class="card">
+        <div class="field">
+          <label for="player-kind">I am a</label>
+          <select id="player-kind">
+            <option value="human" selected>Human</option>
+            <option value="agent">Agent (AI)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="card">
         <h2>Host a match</h2>
         <div class="grid">
           <div class="field">
-            <label for="preset">Preset</label>
-            <select id="preset">
+            <label for="difficulty">Difficulty</label>
+            <select id="difficulty">
               <option value="easy">Easy</option>
               <option value="standard" selected>Standard</option>
               <option value="hard">Hard</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="pace">Pace</label>
-            <select id="pace">
-              <option value="auto" selected>Auto</option>
-              <option value="realtime">Real-time</option>
-              <option value="turn">Turn-paced</option>
             </select>
           </div>
           <div class="field wide">

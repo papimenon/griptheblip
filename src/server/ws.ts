@@ -53,7 +53,7 @@ export function attachWebSocket(server: Server, manager: MatchManager): WebSocke
             return fail(r.error, text);
           }
           const name = msg.name?.trim() || 'Player';
-          const res = r.match.addParticipant({ name, kind: 'human', role: 'player' });
+          const res = r.match.addParticipant({ name, kind: msg.kind ?? 'human', role: 'player', via: 'ws' });
           if (!res.ok) return fail(res.error, 'That match is not accepting players.');
           enter(r.match, res.participant);
           return;
@@ -62,7 +62,7 @@ export function attachWebSocket(server: Server, manager: MatchManager): WebSocke
           if (me) return fail('already_joined');
           const m = manager.resolveSpectator(msg.token);
           if (!m) return fail('not_found', 'No match with that spectator link.');
-          const res = m.addParticipant({ name: msg.name?.trim() || 'Spectator', kind: 'human', role: 'spectator' });
+          const res = m.addParticipant({ name: msg.name?.trim() || 'Spectator', kind: msg.kind ?? 'human', role: 'spectator', via: 'ws' });
           if (!res.ok) return fail(res.error);
           enter(m, res.participant);
           return;
@@ -70,7 +70,7 @@ export function attachWebSocket(server: Server, manager: MatchManager): WebSocke
         case 'rejoin': {
           const m = manager.get(msg.matchId);
           const p = m?.getParticipant(msg.playerId);
-          if (!m || !p || p.kind === 'agent') return fail('not_found');
+          if (!m || !p || p.via !== 'ws') return fail('not_found');
           if (me) return fail('already_joined');
           enter(m, p);
           return;
