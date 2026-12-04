@@ -8,6 +8,7 @@ import type {
   ServerMsg,
   SpectatorView,
 } from '../shared/types';
+import { resolveKind } from '../shared/kind';
 import { Sound } from './audio';
 import { clockLevel, formatClock } from './clock';
 import { RingSmoother, drawArena } from './render';
@@ -104,7 +105,12 @@ async function createMatch(): Promise<void> {
 
 /** whether the person at this keyboard is a human or an agent driving the browser */
 function kind(): 'human' | 'agent' {
-  return ($('player-kind') as HTMLSelectElement).value === 'agent' ? 'agent' : 'human';
+  return resolveKind({
+    declared: ($('player-kind') as HTMLSelectElement).value === 'agent' ? 'agent' : 'human',
+    webdriver: navigator.webdriver === true,
+    query: location.search,
+    userAgent: navigator.userAgent,
+  });
 }
 
 function join(code: string, name: string): void {
@@ -394,6 +400,7 @@ if (saved) {
   ($('code') as HTMLInputElement).value = '';
 }
 const params = new URLSearchParams(location.search);
+if (resolveKind({ webdriver: navigator.webdriver === true, query: location.search, userAgent: navigator.userAgent }) === 'agent') ($('player-kind') as HTMLSelectElement).value = 'agent';
 const qcode = params.get('code');
 if (qcode) ($('code') as HTMLInputElement).value = qcode.toUpperCase();
 const qspec = params.get('spectate');

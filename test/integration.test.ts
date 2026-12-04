@@ -37,8 +37,8 @@ class WsPlayer {
   private constructor(readonly ws: WebSocket) {}
 
   /** `codeOrToken` is the player join code, or the spectator token when role is 'spectator'. */
-  static async connect(baseUrl: string, codeOrToken: string, role: 'player' | 'spectator', name: string, kind?: 'human' | 'agent'): Promise<WsPlayer> {
-    const ws = new WebSocket(baseUrl.replace('http', 'ws') + '/ws');
+  static async connect(baseUrl: string, codeOrToken: string, role: 'player' | 'spectator', name: string, kind?: 'human' | 'agent', userAgent?: string): Promise<WsPlayer> {
+    const ws = new WebSocket(baseUrl.replace('http', 'ws') + '/ws', userAgent ? { headers: { 'user-agent': userAgent } } : undefined);
     const p = new WsPlayer(ws);
     ws.on('message', (d) => {
       const m = JSON.parse(d.toString()) as ServerMsg;
@@ -126,6 +126,22 @@ describe('self-declared participant kind over WebSocket', () => {
     spec.close();
     a.close();
     b.close();
+  });
+
+  it('classifies an automated browser as agent even when it declares human (or nothing)', async () => {
+    const m = await createMatch(app.url, 'easy');
+    const codex = await WsPlayer.connect(app.url, m.joinCode, 'player', 'Codex', 'human', 'Mozilla/5.0 HeadlessChrome/130.0 Safari/537.36');
+    const person = await WsPlayer.connect(app.url, m.joinCode, 'player', 'Bea', undefined, 'Mozilla/5.0 (Macintosh) Chrome/130.0 Safari/537.36');
+    const spec = await WsPlayer.connect(app.url, m.spectatorToken, 'spectator', 'Sam');
+    await codex.waitFor((x) => x.t === 'state');
+    codex.ws.send(JSON.stringify({ t: 'chat', text: 'hi' }));
+    person.ws.send(JSON.stringify({ t: 'chat', text: 'hello' }));
+    await spec.waitFor((x) => x.t === 'schat' && x.entry.text === 'hello');
+    const entries = spec.msgs.filter((x): x is Extract<ServerMsg, { t: 'schat' }> => x.t === 'schat').map((x) => [x.entry.text, x.entry.kind]);
+    expect(entries).toEqual(expect.arrayContaining([['hi', 'agent'], ['hello', 'human']]));
+    spec.close();
+    codex.close();
+    person.close();
   });
 });
 
