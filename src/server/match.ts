@@ -413,21 +413,19 @@ export class Match {
     return p && p.role === 'player' ? p : null;
   }
 
-  /** Real-time key/button events from browsers. A human's are applied as sent; an agent's key-down plays out as a fixed `turn.tapMs` press. */
+  /** Real-time key/button events from browsers. A human's are applied as sent; an agent's key is held for as long as it holds it, but never shorter than `turn.tapMs`. */
   input(id: string, input: InputName, state: 'down' | 'up'): PressResult | null {
     const p = this.playerOf(id);
     if (!p || !p.seat || !this.engine || this.status !== 'running') return null;
     this.touch();
-    if (p.kind === 'agent') {
-      // Agents drive the browser with near-instant down/up pairs, too short to move the square. Each key-down
-      // becomes a short fixed-length real-time press instead; the key-up is ignored.
-      return state === 'down' ? this.press(id, input, this.cfg.turn.tapMs) : null;
-    }
     if (state === 'down') {
       const r = this.engine.down(p.seat, input);
       return { accepted: r.accepted, ...(r.reason ? { reason: r.reason } : {}), durationMs: 0 };
     }
-    this.engine.up(p.seat, input);
+    // Agents driving a browser send near-instant down/up pairs; stretch those to a visible minimum press,
+    // but let a real hold run its full length (a fixed-length press made held keys look like single nudges).
+    if (p.kind === 'agent') this.engine.upAtLeast(p.seat, input, this.cfg.turn.tapMs);
+    else this.engine.up(p.seat, input);
     return null;
   }
 

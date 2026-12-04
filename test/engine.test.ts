@@ -319,6 +319,41 @@ describe('determinism & replay', () => {
     expect(rep.engine.blip).toEqual(a.eng.blip);
   });
 
+  it('an instant down/up stretched by upAtLeast replays identically (displacement and floor-release tick)', () => {
+    const a = mk({ blip: { speed: 0 } }, 7);
+    a.eng.square.x = 50;
+    a.eng.square.y = 50;
+    // seed state is set by hand, so give the replay the same start via the first tick
+    a.eng.down('X', 'A');
+    a.eng.upAtLeast('X', 'A', 300);
+    ticks(a.eng, 40);
+    const rep = new Replayer({ seed: 7, pace: 'realtime', config: a.cfg }, a.events, a.eng.tickCount);
+    const sq0 = { x: 50, y: 50 };
+    rep.engine.square.x = sq0.x;
+    rep.engine.square.y = sq0.y;
+    rep.runToEnd();
+    expect(rep.engine.square).toEqual(a.eng.square);
+    expect(Math.abs(a.eng.square.x - 50) + Math.abs(a.eng.square.y - 50)).toBeGreaterThan(8);
+    const rel = (ev: EngineEvent[]) => ev.find((e) => e.k === 'floor_released')?.tick;
+    expect(rel(rep.events)).toBe(rel(a.events));
+    expect(rel(a.events)).toBeDefined();
+  });
+
+  it('a new tap after the previous one was released gets a full minimum press', () => {
+    const { eng } = mk();
+    eng.square.x = 50;
+    eng.square.y = 50;
+    eng.down('X', 'A');
+    eng.upAtLeast('X', 'A', 300); // tick 0, ends tick 9 at 30 Hz
+    ticks(eng, 8);
+    const before = { ...eng.square };
+    eng.down('X', 'A'); // re-press while the stretched release is still pending
+    eng.upAtLeast('X', 'A', 300);
+    ticks(eng, 20);
+    const moved = Math.abs(eng.square.x - before.x) + Math.abs(eng.square.y - before.y);
+    expect(moved).toBeGreaterThan(eng.cfg.square.speed * 0.25);
+  });
+
   it('replays turn-paced actions too', () => {
     const a = mk({ blip: { speed: 12 } }, 11, 'turn');
     for (let i = 0; i < 200; i++) a.eng.simulateAction(i % 3 === 0 ? 'X' : 'Y', i % 2 ? 'A' : 'B', 100 + (i % 7) * 100);
