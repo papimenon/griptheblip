@@ -14,9 +14,13 @@ primary_region = "iad"
 [env]
   PORT = "3000"
   HOST = "0.0.0.0"
-  # Ephemeral without a volume (logs are lost on restart/redeploy). To keep them:
-  #   fly volumes create gtb_data --size 1   and add a [mounts] section (source="gtb_data", destination="/data").
   GTB_LOG_DIR = "/data/matches"
+
+# Match logs persist on this volume (create once: fly volumes create gtb_data --size 1). The image runs as uid 1000.
+# Without it the logs are lost on every restart/redeploy, and Fly refuses to deploy over a machine that has it mounted.
+[mounts]
+  source = "gtb_data"
+  destination = "/data"
 
 [http_service]
   internal_port = 3000
