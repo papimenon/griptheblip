@@ -314,7 +314,7 @@ export class Engine {
     }
   }
 
-  /** Straight-line motion at constant speed; the heading only changes when a wall is hit. */
+  /** Straight-line motion at constant speed; the heading only changes when a wall is hit (mirror bounce + small jitter). */
   private stepBlip(distanceOverride?: number): void {
     const { cfg, blip: b, dtSec } = this;
     const c = cfg.blip;
@@ -325,30 +325,32 @@ export class Engine {
     const r = c.radius;
     const maxX = cfg.arena.width - r;
     const maxY = cfg.arena.height - r;
-    // inward direction on each axis that was hit (0 = that axis was not hit)
-    let sx = 0;
-    let sy = 0;
-    if (b.x < r) {
-      b.x = r;
-      sx = 1;
-    } else if (b.x > maxX) {
-      b.x = maxX;
-      sx = -1;
+    // Natural bounce: mirror the position and heading off each wall that was hit, then add a small random angle.
+    let hit = false;
+    if (b.x < r || b.x > maxX) {
+      b.x = b.x < r ? Math.min(2 * r - b.x, maxX) : Math.max(2 * maxX - b.x, r);
+      b.heading = Math.PI - b.heading;
+      hit = true;
     }
-    if (b.y < r) {
-      b.y = r;
-      sy = 1;
-    } else if (b.y > maxY) {
-      b.y = maxY;
-      sy = -1;
+    if (b.y < r || b.y > maxY) {
+      b.y = b.y < r ? Math.min(2 * r - b.y, maxY) : Math.max(2 * maxY - b.y, r);
+      b.heading = -b.heading;
+      hit = true;
     }
-    if (sx || sy) {
-      // random new direction pointing away from the wall(s); a corner leaves one quadrant
-      const theta = this.rng() * (Math.PI / 2);
-      const dx = sx || (this.rng() < 0.5 ? -1 : 1);
-      const dy = sy || (this.rng() < 0.5 ? -1 : 1);
-      b.heading = Math.atan2(dy * Math.sin(theta), dx * Math.cos(theta));
+    if (hit) {
+      const jitter = (this.rng() * 2 - 1) * c.bounceJitterDeg * (Math.PI / 180);
+      b.heading += jitter;
+      // the jitter must never turn the blip back into the wall it just left
+      const dx = Math.cos(b.heading);
+      const dy = Math.sin(b.heading);
+      const nearX = b.x < cfg.arena.width / 2 ? 1 : -1;
+      const nearY = b.y < cfg.arena.height / 2 ? 1 : -1;
+      const atX = Math.min(b.x - r, maxX - b.x) < 1e-6 + dist;
+      const atY = Math.min(b.y - r, maxY - b.y) < 1e-6 + dist;
+      if ((atX && dx * nearX < 0) || (atY && dy * nearY < 0)) b.heading -= jitter;
     }
+    b.x = clamp(b.x, r, maxX);
+    b.y = clamp(b.y, r, maxY);
   }
 
   /** True when the whole blip (not just its centre) is inside the square. */

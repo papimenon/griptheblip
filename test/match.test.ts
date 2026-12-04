@@ -205,7 +205,7 @@ describe('press (agent verb)', () => {
 });
 
 describe('browser input from an agent', () => {
-  it('a key-down plays out as a fixed-length real-time press even if the key-up comes at once', () => {
+  it('a key-down plays out as a 100 ms real-time press even if the key-up comes at once', () => {
     const { match } = setup({ overrides: { round: { countdownMs: 0 } } });
     const a = join(match, 'a', 'agent');
     join(match, 'b', 'human');
@@ -215,7 +215,8 @@ describe('browser input from an agent', () => {
     expect(match.input(a.id, 'A', 'up')).toBeNull();
     for (let i = 0; i < 12; i++) match.tickOnce();
     const moved = Math.hypot(eng.square.x - sq0.x, eng.square.y - sq0.y);
-    expect(moved).toBeGreaterThan(eng.cfg.square.speed * 0.3); // ~0.4 s at 30 u/s, not ~0
+    expect(moved).toBeGreaterThan(eng.cfg.square.speed * 0.07); // ~0.1 s of movement, not ~0
+    expect(moved).toBeLessThan(eng.cfg.square.speed * 0.2); // and it stops after the press
   });
 });
 
