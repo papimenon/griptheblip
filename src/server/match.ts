@@ -413,11 +413,16 @@ export class Match {
     return p && p.role === 'player' ? p : null;
   }
 
-  /** Real-time key/button events from browsers. */
+  /** Real-time key/button events from browsers. An agent's key-down becomes a fixed-length press (`turn.tapMs`). */
   input(id: string, input: InputName, state: 'down' | 'up'): PressResult | null {
     const p = this.playerOf(id);
     if (!p || !p.seat || !this.engine || this.status !== 'running') return null;
     this.touch();
+    if (p.kind === 'agent') {
+      // An agent driving a browser sends near-instant key taps (0-100 ms), too short to move the square.
+      // Real time still, but each key-down plays out as a fixed-length press; key-up is ignored.
+      return state === 'down' ? this.press(id, input, this.cfg.turn.tapMs) : null;
+    }
     if (state === 'down') {
       const r = this.engine.down(p.seat, input);
       return { accepted: r.accepted, ...(r.reason ? { reason: r.reason } : {}), durationMs: 0 };
