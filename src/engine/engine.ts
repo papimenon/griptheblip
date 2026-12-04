@@ -22,6 +22,8 @@ interface Held {
   input: InputName;
   /** tick at which a timed press auto-releases; null = held until explicit up */
   autoUpTick: number | null;
+  /** tick at which this key went down */
+  sinceTick: number;
 }
 
 type EventDraft = EngineEvent extends infer E ? (E extends { k: string } ? Omit<E, 'tick' | 'round'> : never) : never;
@@ -164,9 +166,29 @@ export class Engine {
     this.emit({ k: 'down', seat, input, accepted: res.accepted, ...(res.reason ? { reason: res.reason } : {}) });
     if (res.accepted) {
       this.acquire(seat);
-      this.held[seat] = { input, autoUpTick: null };
+      const h = this.held[seat];
+      // key auto-repeat / re-press of the same key keeps its original start
+      const since = h && h.input === input ? h.sinceTick : this.tickCount;
+      this.held[seat] = { input, autoUpTick: null, sinceTick: since };
     }
     return res;
+  }
+
+  /**
+   * Input released, but never before it has been held for `minMs` of game time: a quicker release is
+   * stretched into a timed press so even an instant down/up pair produces visible movement.
+   */
+  upAtLeast(seat: Seat, input: InputName, minMs: number): void {
+    const h = this.held[seat];
+    if (!h || h.input !== input || h.autoUpTick !== null) return;
+    const endTick = h.sinceTick + Math.max(1, Math.round(minMs / this.dtMs));
+    if (this.tickCount >= endTick) {
+      this.up(seat, input);
+    } else {
+      this.emit({ k: 'up', seat, input });
+      h.autoUpTick = endTick;
+      this.lastInputTick = this.tickCount;
+    }
   }
 
   /** Input released. Floor stays with the seat for `floor.releaseMs`. */
@@ -192,7 +214,7 @@ export class Engine {
     });
     if (res.accepted) {
       this.acquire(seat);
-      this.held[seat] = { input, autoUpTick: this.tickCount + Math.max(1, Math.round(dur / this.dtMs)) };
+      this.held[seat] = { input, autoUpTick: this.tickCount + Math.max(1, Math.round(dur / this.dtMs)), sinceTick: this.tickCount };
     }
     return res;
   }
@@ -230,7 +252,7 @@ export class Engine {
     if (res.accepted) {
       this.acquire(seat);
       const n = Math.max(1, Math.round(dur / this.dtMs));
-      this.held[seat] = { input, autoUpTick: this.tickCount + n };
+      this.held[seat] = { input, autoUpTick: this.tickCount + n, sinceTick: this.tickCount };
       for (let i = 0; i < n && this.phase === 'playing' && this.round === round; i++) this.tick();
     }
     if (this.phase === 'playing' && this.round === round) {

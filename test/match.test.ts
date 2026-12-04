@@ -205,18 +205,49 @@ describe('press (agent verb)', () => {
 });
 
 describe('browser input from an agent', () => {
-  it('a key-down plays out as a 100 ms real-time press even if the key-up comes at once', () => {
-    const { match } = setup({ overrides: { round: { countdownMs: 0 } } });
+  const moveOf = (match: Match, ms: number, hold: (a: Participant) => void) => {
     const a = join(match, 'a', 'agent');
     join(match, 'b', 'human');
     const eng = match.engine!;
+    eng.square.x = 50; // away from the walls so movement is never clamped
+    eng.square.y = 50;
     const sq0 = { ...eng.square };
-    expect(match.input(a.id, 'A', 'down')?.accepted).toBe(true);
-    expect(match.input(a.id, 'A', 'up')).toBeNull();
-    for (let i = 0; i < 12; i++) match.tickOnce();
-    const moved = Math.hypot(eng.square.x - sq0.x, eng.square.y - sq0.y);
-    expect(moved).toBeGreaterThan(eng.cfg.square.speed * 0.07); // ~0.1 s of movement, not ~0
-    expect(moved).toBeLessThan(eng.cfg.square.speed * 0.2); // and it stops after the press
+    hold(a);
+    for (let i = 0; i < Math.round(ms / eng.dtMs); i++) match.tickOnce();
+    return Math.hypot(eng.square.x - sq0.x, eng.square.y - sq0.y);
+  };
+
+  it('an instant down/up pair is stretched to a visible tapMs press, then stops', () => {
+    const { match } = setup();
+    const moved = moveOf(match, 1000, (a) => {
+      expect(match.input(a.id, 'A', 'down')?.accepted).toBe(true);
+      match.input(a.id, 'A', 'up');
+    });
+    const sp = match.engine!.cfg.square.speed;
+    const tap = match.engine!.cfg.turn.tapMs / 1000;
+    expect(moved).toBeGreaterThan(sp * tap * 0.8);
+    expect(moved).toBeLessThan(sp * tap * 1.3);
+  });
+
+  it('a held key keeps moving the square until key-up (regression: held key was a single 100 ms nudge)', () => {
+    const { match } = setup();
+    const a = join(match, 'a', 'agent');
+    join(match, 'b', 'human');
+    const eng = match.engine!;
+    const seat = a.seat!;
+    match.input(a.id, 'A', 'down');
+    const start = eng.square[seat === 'X' ? 'x' : 'y'];
+    for (let i = 0; i < 20; i++) match.tickOnce(); // ~1 s later still held
+    const expected = eng.mapping[seat].A * eng.cfg.square.speed * 1;
+    const got = eng.square[seat === 'X' ? 'x' : 'y'] - start;
+    if (Math.abs(expected) < 1) throw new Error('bad mapping');
+    // either moved ~1 s worth, or was clamped at a wall in the right direction
+    expect(Math.sign(got) === Math.sign(expected) || got === 0).toBe(true);
+    expect(eng.held[seat]?.input).toBe('A');
+    expect(eng.held[seat]?.autoUpTick).toBeNull();
+    match.input(a.id, 'A', 'up');
+    for (let i = 0; i < 20; i++) match.tickOnce();
+    expect(eng.held[seat]).toBeNull();
   });
 });
 

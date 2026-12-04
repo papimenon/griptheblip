@@ -22,7 +22,7 @@ export interface GameConfig {
     driftBlipUnits: number;
     minPressMs: number;
     maxPressMs: number;
-    /** length of the press an agent's browser key-down plays out as (ms) */
+    /** minimum length of an agent's browser key press (ms); longer holds are honoured as-is */
     tapMs: number;
   };
   chat: { enabled: boolean; maxLen: number; minIntervalMs: number; historyLimit: number };
@@ -46,7 +46,7 @@ export const STANDARD: GameConfig = {
   floor: { releaseMs: 300, cooldownMs: 150 },
   capture: { holdToWinMs: 5000 },
   round: { limitMs: 180_000, countdownMs: 3000, maxRounds: 3 },
-  turn: { driftTicks: 8, driftBlipUnits: 2, minPressMs: 50, maxPressMs: 1000, tapMs: 100 },
+  turn: { driftTicks: 8, driftBlipUnits: 2, minPressMs: 50, maxPressMs: 1000, tapMs: 300 },
   chat: { enabled: true, maxLen: 280, minIntervalMs: 1000, historyLimit: 200 },
   agent: { pressesPerSec: 5, maxWaitSec: 30 },
   joinCode: { length: 4, ttlMs: 15 * 60 * 1000 },
