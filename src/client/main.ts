@@ -25,6 +25,10 @@ const show = (s: Screen) => screens.forEach((x) => $(x).classList.toggle('hidden
 
 const sound = new Sound();
 const bounces = new BounceCounter();
+// Browsers only allow audio after a user gesture: the first press/click/key anywhere (player, spectator, or after a reload) unlocks it.
+for (const ev of ['pointerdown', 'keydown', 'touchstart'] as const) {
+  document.addEventListener(ev, () => sound.unlock(), { capture: true, passive: true });
+}
 const ring = new RingSmoother();
 
 let ws: WebSocket | null = null;

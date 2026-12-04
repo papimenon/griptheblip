@@ -11,7 +11,7 @@ export class Sound {
         const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
         this.ctx = new Ctor();
       }
-      void this.ctx.resume();
+      if (this.ctx.state !== 'running') void this.ctx.resume().catch(() => {});
     } catch {
       this.ctx = null;
     }
