@@ -20,7 +20,7 @@ if (target === 'server' || target === 'all') {
 if (target === 'client' || target === 'all') {
   mkdirSync('dist/public', { recursive: true });
   await build({
-    entryPoints: { app: 'src/client/main.ts', replay: 'src/client/replay.ts' },
+    entryPoints: { app: 'src/client/main.ts', replay: 'src/client/replay.ts', leaderboard: 'src/client/leaderboard.ts' },
     outdir: 'dist/public',
     bundle: true,
     platform: 'browser',

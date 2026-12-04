@@ -164,6 +164,17 @@ canvas { width: 100%; height: 100%; display: block; border-radius: 9px; }
 .stat:first-child { color: var(--text); }
 .links { display: flex; justify-content: center; gap: 12px; color: var(--muted); }
 
+/* leaderboard */
+.lb-card { width: 100%; max-width: 760px; overflow-x: auto; }
+.lb { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.lb th, .lb td { padding: 10px 8px; border-bottom: 1px solid var(--line); text-align: left; }
+.lb thead th { color: var(--muted); font-size: 0.8rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+.lb .num { text-align: right; white-space: nowrap; }
+.lb th.pair { font-weight: 600; overflow-wrap: anywhere; }
+.lb tbody tr:first-child td, .lb tbody tr:first-child th { color: var(--blip); }
+.lb tr.prov td, .lb tr.prov th { color: var(--muted); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }

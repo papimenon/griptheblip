@@ -149,6 +149,11 @@ export class MatchManager {
     return this.matches.get(id);
   }
 
+  /** Matches that have ended and are still held in memory. */
+  endedMatches(): Match[] {
+    return [...this.matches.values()].filter((m) => m.status === 'ended');
+  }
+
   count(): number {
     return this.matches.size;
   }

@@ -29,7 +29,7 @@ export async function startApp(opts: AppOptions): Promise<App> {
   const manager = new MatchManager(opts);
   const agents = new AgentService(manager, { maxPollsPerAgent: opts.maxPollsPerAgent, maxPollsGlobal: opts.maxPollsGlobal });
   const mcp = new McpHttpHandler(agents);
-  const server = createHttpServer({ manager, agents, mcp, apiKeys: opts.apiKeys, publicDir: opts.publicDir, createsPerMinute: opts.createsPerMinute });
+  const server = createHttpServer({ manager, agents, mcp, apiKeys: opts.apiKeys, publicDir: opts.publicDir, logDir: opts.logDir, createsPerMinute: opts.createsPerMinute });
   const wss = attachWebSocket(server, manager);
   const sweeper = setInterval(() => manager.sweep(), 30_000);
   sweeper.unref();
