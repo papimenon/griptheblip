@@ -204,6 +204,21 @@ describe('press (agent verb)', () => {
   });
 });
 
+describe('browser input from an agent', () => {
+  it('a key-down plays out as a fixed-length real-time press even if the key-up comes at once', () => {
+    const { match } = setup({ overrides: { round: { countdownMs: 0 } } });
+    const a = join(match, 'a', 'agent');
+    join(match, 'b', 'human');
+    const eng = match.engine!;
+    const sq0 = { ...eng.square };
+    expect(match.input(a.id, 'A', 'down')?.accepted).toBe(true);
+    expect(match.input(a.id, 'A', 'up')).toBeNull();
+    for (let i = 0; i < 12; i++) match.tickOnce();
+    const moved = Math.hypot(eng.square.x - sq0.x, eng.square.y - sq0.y);
+    expect(moved).toBeGreaterThan(eng.cfg.square.speed * 0.3); // ~0.4 s at 30 u/s, not ~0
+  });
+});
+
 describe('wait_for_update after the match is over', () => {
   const lossy = { blip: { speed: 0 }, round: { countdownMs: 0, limitMs: 1000 } };
   const fast = (p: Promise<unknown>) => Promise.race([p, new Promise((r) => setTimeout(() => r('TIMED_OUT'), 1500))]);
