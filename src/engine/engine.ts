@@ -55,6 +55,8 @@ export class Engine {
   holdTicks = 0;
   /** multiplier on blip speed, redrawn on every wall bounce (real-time mode) */
   private speedScale = 1;
+  /** monotonic count of ticks on which the blip bounced off a wall; exposed in the view so clients can sound each bounce */
+  bounceCount = 0;
   private countdownTicks = 0;
   timeToWinMs = 0;
   roundTimeMs = 0;
@@ -341,9 +343,12 @@ export class Engine {
       hit = true;
     }
     if (hit) {
-      const jitter = (this.rng() * 2 - 1) * c.bounceJitterDeg * (Math.PI / 180);
+      this.bounceCount += 1;
+      // configs from older logs may lack the newer fields: default to the old engine's behaviour (8 deg, no speed jitter, no extra rng draw)
+      const jitter = (this.rng() * 2 - 1) * (c.bounceJitterDeg ?? 8) * (Math.PI / 180);
       b.heading += jitter;
-      this.speedScale = 1 + (this.rng() * 2 - 1) * c.bounceSpeedJitter;
+      const sj = c.bounceSpeedJitter ?? 0;
+      if (sj > 0) this.speedScale = 1 + (this.rng() * 2 - 1) * sj;
       // the jitter must never turn the blip back into the wall it just left
       const dx = Math.cos(b.heading);
       const dy = Math.sin(b.heading);
@@ -403,7 +408,7 @@ export class Engine {
       status: this.phase,
       arena: { width: this.cfg.arena.width, height: this.cfg.arena.height },
       square: { x: round2(this.square.x), y: round2(this.square.y), size: this.cfg.square.size },
-      dot: { x: round2(this.blip.x), y: round2(this.blip.y), r: this.cfg.blip.radius },
+      dot: { x: round2(this.blip.x), y: round2(this.blip.y), r: this.cfg.blip.radius, bounces: this.bounceCount },
       border_glow: this.phase === 'playing' && this.blipCentreInside(),
       ring: this.phase === 'won' ? 1 : round3(Math.min(1, (this.holdTicks * this.dtMs) / this.cfg.capture.holdToWinMs)),
       time_left_s: round1(timeLeft / 1000),

@@ -1,27 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { BounceDetector } from '../src/client/bounce';
+import { BounceCounter } from '../src/client/bounce';
 
-const arena = { width: 100, height: 100 };
-
-describe('BounceDetector', () => {
-  it('detects a reversal at a wall but not in open space', () => {
-    const d = new BounceDetector();
-    expect(d.update(90, 50, arena, 1.5)).toBe(false);
-    expect(d.update(96, 52, arena, 1.5)).toBe(false);
-    expect(d.update(97, 54, arena, 1.5)).toBe(false);
-    expect(d.update(95, 56, arena, 1.5)).toBe(true);
-    expect(d.update(89, 58, arena, 1.5)).toBe(false);
-    const e = new BounceDetector();
-    e.update(50, 50, arena, 1.5);
-    e.update(52, 50, arena, 1.5);
-    expect(e.update(50, 50, arena, 1.5)).toBe(false); // reversal away from any wall
+describe('BounceCounter', () => {
+  it('baselines on the first view, then reports one per increment (including the final view)', () => {
+    const c = new BounceCounter();
+    expect(c.update(5)).toBe(0);
+    expect(c.update(5)).toBe(0);
+    expect(c.update(6)).toBe(1);
+    expect(c.update(8)).toBe(2); // consecutive bounces between views are not merged
+    expect(c.update(20)).toBe(3); // capped
   });
-  it('detects horizontal-wall bounces and forgets state on reset', () => {
-    const d = new BounceDetector();
-    d.update(50, 10, arena, 1.5);
-    d.update(51, 2, arena, 1.5);
-    expect(d.update(52, 4, arena, 1.5)).toBe(true);
-    d.reset();
-    expect(d.update(52, 3, arena, 1.5)).toBe(false);
+  it('ignores a missing counter and re-baselines when it goes backwards', () => {
+    const c = new BounceCounter();
+    expect(c.update(undefined)).toBe(0);
+    c.update(9);
+    expect(c.update(0)).toBe(0);
+    expect(c.update(1)).toBe(1);
   });
 });

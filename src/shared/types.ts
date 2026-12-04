@@ -9,7 +9,8 @@ export interface PlayerView {
   status: Phase;
   arena: { width: number; height: number };
   square: { x: number; y: number; size: number };
-  dot: { x: number; y: number; r: number };
+  /** `bounces`: monotonic wall-bounce counter (optional so older servers/clients stay compatible) */
+  dot: { x: number; y: number; r: number; bounces?: number };
   border_glow: boolean;
   ring: number;
   floor: FloorView;

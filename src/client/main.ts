@@ -9,7 +9,7 @@ import type {
   SpectatorView,
 } from '../shared/types';
 import { Sound } from './audio';
-import { BounceDetector } from './bounce';
+import { BounceCounter } from './bounce';
 import { clockLevel, formatClock } from './clock';
 import { RingSmoother, drawArena } from './render';
 
@@ -24,7 +24,7 @@ const screens: Screen[] = ['lobby', 'waiting', 'game', 'end'];
 const show = (s: Screen) => screens.forEach((x) => $(x).classList.toggle('hidden', x !== s));
 
 const sound = new Sound();
-const bounces = new BounceDetector();
+const bounces = new BounceCounter();
 const ring = new RingSmoother();
 
 let ws: WebSocket | null = null;
@@ -209,11 +209,9 @@ function setupGameScreen(message: string): void {
 
 function onView(v: PlayerView | SpectatorView): void {
   lastView = v;
-  if (v.status === 'playing') {
-    if (bounces.update(v.dot.x, v.dot.y, v.arena, v.dot.r)) sound.bounce(Math.random());
-  } else {
-    bounces.reset();
-  }
+  // before any status handling, so a bounce on the final tick (won/lost) still sounds; the engine stops counting after that
+  const fresh = bounces.update(v.dot.bounces);
+  for (let i = 0; i < fresh; i++) sound.bounce(Math.random(), i * 0.07);
   if (role === 'player' && !ended && !$('waiting').classList.contains('hidden')) show('game');
   if (v.status === 'playing') sawPlaying = true;
   const cd = $('countdown');

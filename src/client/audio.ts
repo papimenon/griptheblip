@@ -35,13 +35,13 @@ export class Sound {
   }
 
   /** Short percussive blip on a wall bounce; `pitch` (0..1) varies the note a little. Silent if audio is unavailable. */
-  bounce(pitch = 0.5): void {
+  bounce(pitch = 0.5, delaySec = 0): void {
     const ctx = this.ctx;
     if (!ctx || ctx.state !== 'running') return;
     try {
       const o = ctx.createOscillator();
       const g = ctx.createGain();
-      const t0 = ctx.currentTime;
+      const t0 = ctx.currentTime + delaySec;
       o.type = 'sine';
       o.frequency.setValueAtTime(520 + 260 * pitch, t0);
       o.frequency.exponentialRampToValueAtTime(300 + 100 * pitch, t0 + 0.09);
