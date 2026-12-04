@@ -5,6 +5,8 @@ export interface GameConfig {
   arena: { width: number; height: number };
   blip: {
     radius: number;
+    /** wall bounces reflect the heading, then add a random angle within +/- this many degrees */
+    bounceJitterDeg: number;
     /** units / second in real-time mode */
     speed: number;
   };
@@ -20,7 +22,7 @@ export interface GameConfig {
     driftBlipUnits: number;
     minPressMs: number;
     maxPressMs: number;
-    /** duration a human tap simulates in turn-paced matches */
+    /** length of the press an agent's browser key-down plays out as (ms) */
     tapMs: number;
   };
   chat: { enabled: boolean; maxLen: number; minIntervalMs: number; historyLimit: number };
@@ -37,13 +39,14 @@ export const STANDARD: GameConfig = {
   arena: { width: 100, height: 100 },
   blip: {
     radius: 1.5,
+    bounceJitterDeg: 8,
     speed: 12,
   },
   square: { size: 18, speed: 30, minStartDistance: 30 },
   floor: { releaseMs: 300, cooldownMs: 150 },
   capture: { holdToWinMs: 5000 },
   round: { limitMs: 180_000, countdownMs: 3000, maxRounds: 3 },
-  turn: { driftTicks: 8, driftBlipUnits: 2, minPressMs: 50, maxPressMs: 1000, tapMs: 400 },
+  turn: { driftTicks: 8, driftBlipUnits: 2, minPressMs: 50, maxPressMs: 1000, tapMs: 100 },
   chat: { enabled: true, maxLen: 280, minIntervalMs: 1000, historyLimit: 200 },
   agent: { pressesPerSec: 5, maxWaitSec: 30 },
   joinCode: { length: 4, ttlMs: 15 * 60 * 1000 },

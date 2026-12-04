@@ -51,16 +51,48 @@ export function drawArena(canvas: HTMLCanvasElement, s: DrawState): void {
     ctx.lineCap = 'butt';
   }
 
-  // blip, with a soft halo so it reads against the grid
-  const blip = css('--blip');
+  // blip, with a soft halo so it reads against the grid. It pulses gently while moving; inside the square it
+  // pulses faster and shifts to a slightly darker shade. Purely visual: the real radius is unchanged.
+  const inside = Math.abs(s.dot.x - s.square.x) <= half && Math.abs(s.dot.y - s.square.y) <= half;
+  const { phase, mix } = pulse.update(inside);
+  const scale = 1 + (0.07 + 0.05 * mix) * Math.sin(phase);
+  const blip = mixColor(css('--blip'), 0.78, mix);
   ctx.save();
   ctx.shadowColor = blip;
-  ctx.shadowBlur = 14;
+  ctx.shadowBlur = 14 + 4 * Math.sin(phase);
   ctx.fillStyle = blip;
   ctx.beginPath();
-  ctx.arc(s.dot.x * k, s.dot.y * k, s.dot.r * k, 0, Math.PI * 2);
+  ctx.arc(s.dot.x * k, s.dot.y * k, s.dot.r * k * scale, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
+}
+
+/** Pulse state: the phase advances faster inside the square, and the colour mix eases in and out. */
+class BlipPulse {
+  phase = 0;
+  mix = 0;
+  private last = performance.now();
+  update(inside: boolean): { phase: number; mix: number } {
+    const now = performance.now();
+    const dt = Math.min(0.1, (now - this.last) / 1000);
+    this.last = now;
+    const hz = inside ? 3.6 : 1.2;
+    this.phase = (this.phase + dt * hz * Math.PI * 2) % (Math.PI * 2);
+    const target = inside ? 1 : 0;
+    this.mix += (target - this.mix) * Math.min(1, dt * 10);
+    return { phase: this.phase, mix: this.mix };
+  }
+}
+const pulse = new BlipPulse();
+
+/** Scales a #rrggbb colour's brightness by `factor` (<1 darkens), blended in by `amount` 0..1. */
+function mixColor(hex: string, factor: number, amount: number): string {
+  const m = /^#([0-9a-f]{6})$/i.exec(hex);
+  if (!m) return hex;
+  const n = parseInt(m[1] as string, 16);
+  const f = 1 + (factor - 1) * amount;
+  const ch = (v: number) => Math.round(Math.min(255, v * f));
+  return `rgb(${ch((n >> 16) & 255)},${ch((n >> 8) & 255)},${ch(n & 255)})`;
 }
 
 /** Smooths the ring: rises with the server value, empties visibly after a miss. */

@@ -241,16 +241,33 @@ describe('blip motion', () => {
     expect(secs).toBeGreaterThan(0);
   });
 
+  it('bounces like a mirror off a wall, within the configured jitter', () => {
+    const { eng } = mk({ blip: { speed: 12, bounceJitterDeg: 8 }, round: { limitMs: 10_000_000 } }, 5);
+    const jit = (8 * Math.PI) / 180 + 1e-9;
+    for (let n = 0; n < 200; n++) {
+      eng.blip.x = 98.4; // about to cross the right wall
+      eng.blip.y = 50;
+      eng.blip.heading = 0.5; // moving right and down
+      eng.tick();
+      const ideal = Math.PI - 0.5;
+      const diff = Math.atan2(Math.sin(eng.blip.heading - ideal), Math.cos(eng.blip.heading - ideal));
+      expect(Math.abs(diff)).toBeLessThanOrEqual(jit);
+      expect(Math.cos(eng.blip.heading)).toBeLessThan(0); // heads away from the wall
+      expect(eng.blip.x).toBeLessThanOrEqual(98.5 + 1e-9);
+    }
+  });
+
   it('moves in a straight line and only changes heading when it hits a wall', () => {
     const { eng } = mk({ blip: { speed: 12 }, round: { limitMs: 10_000_000 } }, 3);
     let heading = eng.blip.heading;
     let bounces = 0;
     for (let i = 0; i < 30 * 600; i++) {
       eng.tick();
-      const r = eng.cfg.blip.radius;
+      // a bounce mirrors the blip back in by the overshoot, so it ends within one step of the wall
+      const r = eng.cfg.blip.radius + 12 / 30 + 1e-9;
       const atWall =
-        eng.blip.x <= r + 1e-9 || eng.blip.x >= eng.cfg.arena.width - r - 1e-9 ||
-        eng.blip.y <= r + 1e-9 || eng.blip.y >= eng.cfg.arena.height - r - 1e-9;
+        eng.blip.x <= r || eng.blip.x >= eng.cfg.arena.width - r ||
+        eng.blip.y <= r || eng.blip.y >= eng.cfg.arena.height - r;
       if (eng.blip.heading !== heading) {
         expect(atWall).toBe(true);
         bounces += 1;
