@@ -40,15 +40,14 @@ const call = (tool: string, body: unknown, key: string | null = KEY_A) => post(`
 const reg = async (name: string, key = KEY_A) => ((await (await call('register_agent', { display_name: name }, key)).json()) as any).agent_id as string;
 
 async function ready(matchKinds: ('A' | 'B')[] = ['A', 'B']) {
-  const m = await createMatch(app.url, 'standard', { pace: 'turn' });
+  const m = await createMatch(app.url, 'standard');
   const ids = [await reg('P1'), await reg('P2')];
   for (const [i, id] of ids.entries()) expect((await call('join_match', { agent_id: id, join_code: m.joinCode })).status, String(matchKinds[i])).toBe(200);
-  // burn the countdown (game time in turn-paced matches)
-  for (let i = 0; i < 8; i++) {
+  // wait out the real-time countdown
+  for (let i = 0; i < 40; i++) {
     const o = (await (await call('observe', { agent_id: ids[0], match_id: m.matchId })).json()) as any;
     if (o.status === 'playing') break;
-    await call('press', { agent_id: ids[1], match_id: m.matchId, input: 'A', duration_ms: 1000 });
-    await sleep(210);
+    await sleep(150);
   }
   return { m, a: ids[0] as string, b: ids[1] as string };
 }
@@ -112,7 +111,7 @@ describe('malformed input never 500s (HTTP)', () => {
   });
 
   it('create-match and static paths return 4xx for bad input', async () => {
-    for (const b of ['null', '[]', '"x"', '{"preset":null}', '{"preset":"nope"}', '{"chat":"yes"}', '{"pace":3}', '{bad']) {
+    for (const b of ['null', '[]', '"x"', '{"preset":null}', '{"preset":"nope"}', '{"chat":"yes"}', '{bad']) {
       const r = await post('/api/matches', b, null);
       expect(r.status, b).toBe(400);
     }
@@ -125,7 +124,7 @@ describe('malformed input never 500s (HTTP)', () => {
 
 describe('agents are bound to the API key that registered them', () => {
   it('another key cannot use, join as, or observe as someone else\'s agent', async () => {
-    const m = await createMatch(app.url, 'standard', { pace: 'turn' });
+    const m = await createMatch(app.url, 'standard');
     const a = await reg('Owner', KEY_A);
     expect((await call('join_match', { agent_id: a, join_code: m.joinCode }, KEY_B)).status).toBe(401); // impersonation
     expect((await call('join_match', { agent_id: a, join_code: m.joinCode }, KEY_A)).status).toBe(200);
@@ -243,7 +242,7 @@ describe('long-poll limits', () => {
 
 describe('MCP long-poll', () => {
   it('shares the same caps (per agent)', async () => {
-    const m = await createMatch(app.url, 'standard', { pace: 'turn' });
+    const m = await createMatch(app.url, 'standard');
     const client = new Client({ name: 't', version: '1' });
     await client.connect(new StreamableHTTPClientTransport(new URL(app.url + '/mcp'), { requestInit: { headers: { authorization: `Bearer ${KEY_A}` } } }));
     const t = async (name: string, args: Record<string, unknown>, signal?: AbortSignal) => {
@@ -268,7 +267,7 @@ describe('MCP long-poll', () => {
 
 describe('MCP long-poll: HTTP disconnect cancels the waiter', () => {
   it('frees the quota and keeps pending updates when the client drops the connection', async () => {
-    const m = await createMatch(app.url, 'standard', { pace: 'turn' });
+    const m = await createMatch(app.url, 'standard');
     const client = new Client({ name: 't', version: '1' });
     const transport = new StreamableHTTPClientTransport(new URL(app.url + '/mcp'), { requestInit: { headers: { authorization: `Bearer ${KEY_A}` } } });
     await client.connect(transport);
@@ -316,7 +315,7 @@ describe('MCP long-poll: HTTP disconnect cancels the waiter', () => {
 
 describe('stale sockets (reconnect race)', () => {
   it('takeover releases a key still held on the superseded connection', async () => {
-    const mt = app.manager.create({ pace: 'realtime', overrides: { round: { countdownMs: 0 }, blip: { speed: 0 } } });
+    const mt = app.manager.create({ overrides: { round: { countdownMs: 0 }, blip: { speed: 0 } } });
     const open = async () => {
       const ws = new WebSocket(app.url.replace('http', 'ws') + '/ws');
       const msgs: ServerMsg[] = [];
@@ -354,7 +353,7 @@ describe('stale sockets (reconnect race)', () => {
   });
 
   it('a newer connection takes over; the superseded socket cannot control or disconnect it', async () => {
-    const m = await createMatch(app.url, 'standard', { pace: 'realtime' });
+    const m = await createMatch(app.url, 'standard');
     const open = async () => {
       const ws = new WebSocket(app.url.replace('http', 'ws') + '/ws');
       const msgs: ServerMsg[] = [];
@@ -424,7 +423,7 @@ describe('creation quota', () => {
 
 describe('host as spectator only', () => {
   it('the host watches via the spectator token before anyone plays and takes no seat', async () => {
-    const m = await createMatch(app.url, 'standard', { pace: 'realtime' });
+    const m = await createMatch(app.url, 'standard');
     const open = async () => {
       const ws = new WebSocket(app.url.replace('http', 'ws') + '/ws');
       const msgs: ServerMsg[] = [];

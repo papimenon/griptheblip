@@ -39,7 +39,6 @@ export const httpToolSchemas = {
 export const createMatchSchema = z.object({
   preset: z.enum(['easy', 'standard', 'hard']).optional(),
   chat: z.boolean().optional(),
-  pace: z.enum(['auto', 'realtime', 'turn']).optional(),
 });
 
 const participantKind = z.enum(['human', 'agent']);

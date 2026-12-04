@@ -160,7 +160,6 @@ export function createHttpServer(deps: HttpDeps): Server {
       const m = manager.create({
         preset: body.preset,
         ...(body.chat !== undefined ? { chat: body.chat } : {}),
-        pace: body.pace ?? 'auto',
       });
       return json(res, 201, {
         matchId: m.id,

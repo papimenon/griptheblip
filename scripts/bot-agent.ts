@@ -185,9 +185,7 @@ async function playScripted({ o, log, call, agentId, matchId, joined, deadline }
       continue;
     }
     if (obs.status === 'countdown') {
-      // In turn-paced matches game time only passes through actions: spend some (inputs are
-      // ignored during the countdown). In real-time matches this is simply rejected.
-      await call('press', { match_id: matchId, input: 'A', duration_ms: 1000 }, agentId);
+      // Real time: the countdown passes on its own and inputs are ignored until it ends.
       await sleep(250);
       continue;
     }

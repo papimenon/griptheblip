@@ -16,7 +16,7 @@ afterAll(async () => {
 });
 
 async function play(preset: 'easy' | 'standard', seed: number) {
-  const m = app.manager.create({ preset, seed }); // turn-paced by default: both seats are agents
+  const m = app.manager.create({ preset, seed });
   const lines: Record<string, string[]> = { Ada: [], Bo: [] };
   const mk = (name: string) =>
     runBot({ baseUrl: app.url, apiKey: KEY, name, code: m.joinCode, strategy: 'explore', maxSeconds: 250, transcript: (l) => (lines[name] as string[]).push(l) });
@@ -25,9 +25,9 @@ async function play(preset: 'easy' | 'standard', seed: number) {
 }
 
 describe('two exploring bots against the real server', () => {
-  it('discover the controls, talk, consume each other’s messages and win a turn-paced match (seed-pinned)', async () => {
+  it('discover the controls, talk, consume each other’s messages and win a match (seed-pinned)', async () => {
     const { m, a, b, lines } = await play('easy', 7);
-    expect(m.pace).toBe('turn');
+    expect(m.pace).toBe('realtime');
     expect(a.rateLimited).toBe(0); // proactive pacing keeps both bots inside the server's press budget
     expect(b.rateLimited).toBe(0);
     expect(a.strategy).toBe('explore');
@@ -114,7 +114,7 @@ describe('two exploring bots against the real server', () => {
 
   it('re-probes in every failed round and ends with a loss instead of hanging', async () => {
     // a square too small to ever contain the dot, short rounds: all three rounds fail
-    const m = app.manager.create({ preset: 'easy', seed: 5, overrides: { square: { size: 3 }, round: { limitMs: 45000 } } });
+    const m = app.manager.create({ preset: 'easy', seed: 5, overrides: { square: { size: 3 }, round: { limitMs: 20000 } } });
     const lines: string[] = [];
     const mk = (name: string) => runBot({ baseUrl: app.url, apiKey: KEY, name, code: m.joinCode, strategy: 'explore', maxSeconds: 110, transcript: (l) => name === 'L1' && lines.push(l) });
     const [a, b] = await Promise.all([mk('L1'), mk('L2')]);

@@ -41,7 +41,7 @@ async function main(): Promise<void> {
   for (const s of Object.values(sides)) assertProviderAllowed(s.provider, allowCodex); // refuse before starting a server or match
   const logDir = mkdtempSync(join(tmpdir(), 'gtb-llm-eval-'));
   const app = await startApp({ port: 0, apiKeys: ['eval-key'], publicDir: join(logDir, 'none'), logDir });
-  const m = app.manager.create({ preset, seed }); // turn-paced by default (both seats are agents)
+  const m = app.manager.create({ preset, seed });
   console.log(`server ${app.url}; match ${m.id} pace=${m.pace} preset=${preset} seed=${seed}; ${vendors}`);
   const mk = (name: 'Ada' | 'Bo'): Promise<PlayerResult> => {
     const transcript = openTranscript(transcriptPath(name, m.joinCode), undefined, verbose);

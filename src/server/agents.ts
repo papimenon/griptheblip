@@ -120,7 +120,7 @@ export class AgentService {
       throw new ApiError(400, 'invalid_duration', `duration_ms must be an integer ${match.cfg.turn.minPressMs}-${match.cfg.turn.maxPressMs}`);
     }
     const r = match.press(p.id, input, durationMs);
-    if (r.accepted && match.pace === 'realtime') await sleep(durationMs + 40);
+    if (r.accepted) await sleep(durationMs + 40);
     // The cooldown is an internal rule: agents just see that the press did not take effect.
     const reason = r.reason === 'cooldown' ? 'floor_held' : r.reason;
     return {

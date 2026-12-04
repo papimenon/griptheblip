@@ -1,6 +1,5 @@
 import { randomBytes, randomInt } from 'node:crypto';
 import { buildConfig, type ConfigOverrides, type GameConfig, type PresetName } from '../shared/config';
-import type { PaceChoice } from '../shared/types';
 import { ApiError } from './errors';
 import { Match, systemClock, type Clock } from './match';
 
@@ -13,7 +12,6 @@ export interface CreateMatchOptions {
   preset?: PresetName;
   /** host toggle: overrides the preset's chat default */
   chat?: boolean;
-  pace?: PaceChoice;
   overrides?: ConfigOverrides;
   seed?: number;
 }
@@ -60,7 +58,6 @@ export class MatchManager {
     const match = new Match({
       joinCode: this.newCode(cfg.joinCode.length),
       cfg,
-      paceChoice: o.pace ?? 'auto',
       seed: o.seed ?? ((Math.random() * 0xffffffff) >>> 0),
       clock: this.clock,
       logDir: this.opts.logDir ?? null,
