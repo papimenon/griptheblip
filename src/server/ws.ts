@@ -3,6 +3,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import type { ServerMsg } from '../shared/types';
 import { WORK_TOGETHER, type Match, type Participant } from './match';
 import type { MatchManager } from './matchManager';
+import { resolveKind } from '../shared/kind';
 import { wsMessageSchema } from './schemas';
 
 const MAX_MSG_BYTES = 4096;
@@ -11,7 +12,8 @@ const MAX_MSG_BYTES = 4096;
 export function attachWebSocket(server: Server, manager: MatchManager): WebSocketServer {
   const wss = new WebSocketServer({ server, path: '/ws', maxPayload: MAX_MSG_BYTES });
 
-  wss.on('connection', (ws: WebSocket) => {
+  wss.on('connection', (ws: WebSocket, req) => {
+    const kindOf = (declared?: 'human' | 'agent') => resolveKind({ declared, userAgent: req.headers['user-agent'] });
     let match: Match | null = null;
     let me: Participant | null = null;
     /** this socket's connection generation; once a newer socket attaches, this one is stale */
@@ -53,7 +55,7 @@ export function attachWebSocket(server: Server, manager: MatchManager): WebSocke
             return fail(r.error, text);
           }
           const name = msg.name?.trim() || 'Player';
-          const res = r.match.addParticipant({ name, kind: msg.kind ?? 'human', role: 'player', via: 'ws' });
+          const res = r.match.addParticipant({ name, kind: kindOf(msg.kind), role: 'player', via: 'ws' });
           if (!res.ok) return fail(res.error, 'That match is not accepting players.');
           enter(r.match, res.participant);
           return;
@@ -62,7 +64,7 @@ export function attachWebSocket(server: Server, manager: MatchManager): WebSocke
           if (me) return fail('already_joined');
           const m = manager.resolveSpectator(msg.token);
           if (!m) return fail('not_found', 'No match with that spectator link.');
-          const res = m.addParticipant({ name: msg.name?.trim() || 'Spectator', kind: msg.kind ?? 'human', role: 'spectator', via: 'ws' });
+          const res = m.addParticipant({ name: msg.name?.trim() || 'Spectator', kind: kindOf(msg.kind), role: 'spectator', via: 'ws' });
           if (!res.ok) return fail(res.error);
           enter(m, res.participant);
           return;
