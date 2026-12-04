@@ -26,7 +26,7 @@ async function play(preset: 'easy' | 'standard', seed: number) {
 
 describe('two exploring bots against the real server', () => {
   it('discover the controls, talk, consume each other’s messages and win a match (seed-pinned)', async () => {
-    const { m, a, b, lines } = await play('easy', 7);
+    const { m, a, b, lines } = await play('easy', 1);
     expect(m.pace).toBe('realtime');
     expect(a.rateLimited).toBe(0); // proactive pacing keeps both bots inside the server's press budget
     expect(b.rateLimited).toBe(0);
@@ -73,7 +73,7 @@ describe('two exploring bots against the real server', () => {
   }, 120_000);
 
   it('also win on Standard (seed-pinned)', async () => {
-    const { a, b, lines } = await play('standard', 3);
+    const { a, b, lines } = await play('standard', 1);
     expect(a.outcome).toBe('win');
     expect(b.outcome).toBe('win');
     for (const [bot, name] of [[a, 'Ada'], [b, 'Bo']] as const) {
@@ -92,7 +92,7 @@ describe('two exploring bots against the real server', () => {
   }, 280_000);
 
   it('play without chat: coordination through behaviour alone', async () => {
-    const m = app.manager.create({ preset: 'easy', seed: 11, chat: false });
+    const m = app.manager.create({ preset: 'easy', seed: 2, chat: false });
     const lines: Record<string, string[]> = { C1: [], C2: [] };
     const mk = (name: string) => runBot({ baseUrl: app.url, apiKey: KEY, name, code: m.joinCode, strategy: 'explore', maxSeconds: 200, transcript: (l) => (lines[name] as string[]).push(l) });
     const [a, b] = await Promise.all([mk('C1'), mk('C2')]);

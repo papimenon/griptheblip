@@ -10,6 +10,7 @@ import type {
 } from '../shared/types';
 import { resolveKind } from '../shared/kind';
 import { Sound } from './audio';
+import { BounceCounter } from './bounce';
 import { clockLevel, formatClock } from './clock';
 import { RingSmoother, drawArena } from './render';
 
@@ -24,6 +25,11 @@ const screens: Screen[] = ['lobby', 'waiting', 'game', 'end'];
 const show = (s: Screen) => screens.forEach((x) => $(x).classList.toggle('hidden', x !== s));
 
 const sound = new Sound();
+const bounces = new BounceCounter();
+// Browsers only allow audio after a user gesture: the first press/click/key anywhere (player, spectator, or after a reload) unlocks it.
+for (const ev of ['pointerdown', 'keydown', 'touchstart'] as const) {
+  document.addEventListener(ev, () => sound.unlock(), { capture: true, passive: true });
+}
 const ring = new RingSmoother();
 
 let ws: WebSocket | null = null;
@@ -213,6 +219,9 @@ function setupGameScreen(message: string): void {
 
 function onView(v: PlayerView | SpectatorView): void {
   lastView = v;
+  // before any status handling, so a bounce on the final tick (won/lost) still sounds; the engine stops counting after that
+  const fresh = bounces.update(v.dot.bounces);
+  for (let i = 0; i < fresh; i++) sound.bounce(Math.random(), i * 0.07);
   if (role === 'player' && !ended && !$('waiting').classList.contains('hidden')) show('game');
   if (v.status === 'playing') sawPlaying = true;
   const cd = $('countdown');

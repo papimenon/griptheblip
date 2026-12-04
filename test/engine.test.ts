@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Engine } from '../src/engine/engine';
 import { Replayer } from '../src/engine/replay';
-import { buildConfig, deepMerge, type ConfigOverrides } from '../src/shared/config';
+import { buildConfig, deepMerge, type ConfigOverrides, type GameConfig } from '../src/shared/config';
 import type { EngineEvent, Pace } from '../src/shared/types';
 
 function mk(over: ConfigOverrides = {}, seed = 1, pace: Pace = 'realtime') {
@@ -264,7 +264,7 @@ describe('blip motion', () => {
     for (let i = 0; i < 30 * 600; i++) {
       eng.tick();
       // a bounce mirrors the blip back in by the overshoot, so it ends within one step of the wall
-      const r = eng.cfg.blip.radius + 12 / 30 + 1e-9;
+      const r = eng.cfg.blip.radius + (12 * 1.15) / 30 + 1e-9;
       const atWall =
         eng.blip.x <= r || eng.blip.x >= eng.cfg.arena.width - r ||
         eng.blip.y <= r || eng.blip.y >= eng.cfg.arena.height - r;
@@ -771,5 +771,78 @@ describe('replay bounds', () => {
     expect(rep.finished).toBe(true);
     expect(rep.engine.tickCount).toBeLessThanOrEqual(a.eng.tickCount);
     expect(rep.engine.tickCount).toBeGreaterThanOrEqual(50);
+  });
+});
+
+describe('bounce randomness', () => {
+  /** per-tick step lengths, skipping ticks that bounce (a mirrored step is shorter by construction) */
+  function stepLengths(jitter: number, ticksN = 30 * 600) {
+    const { eng } = mk({ blip: { speed: 12, bounceSpeedJitter: jitter }, round: { limitMs: 10_000_000 } }, 11);
+    const out: number[] = [];
+    let px = eng.blip.x;
+    let py = eng.blip.y;
+    let bounces = eng.bounceCount;
+    for (let i = 0; i < ticksN; i++) {
+      eng.tick();
+      if (eng.bounceCount === bounces) out.push(Math.hypot(eng.blip.x - px, eng.blip.y - py));
+      bounces = eng.bounceCount;
+      px = eng.blip.x;
+      py = eng.blip.y;
+      expect(eng.blip.x).toBeGreaterThanOrEqual(1.5 - 1e-9);
+      expect(eng.blip.x).toBeLessThanOrEqual(98.5 + 1e-9);
+      expect(eng.blip.y).toBeGreaterThanOrEqual(1.5 - 1e-9);
+      expect(eng.blip.y).toBeLessThanOrEqual(98.5 + 1e-9);
+    }
+    return { out, bounces };
+  }
+  const base = 12 / 30;
+
+  it('redraws speed per bounce within [1-j, 1+j] of base, never compounding', () => {
+    const { out, bounces } = stepLengths(0.15);
+    expect(bounces).toBeGreaterThan(30);
+    for (const d of out) {
+      expect(d).toBeGreaterThanOrEqual(base * 0.85 - 1e-6);
+      expect(d).toBeLessThanOrEqual(base * 1.15 + 1e-6);
+    }
+    expect(Math.min(...out)).toBeLessThan(base * 0.95); // the feature is actually active
+    expect(Math.max(...out)).toBeGreaterThan(base * 1.05);
+  });
+
+  it('keeps a constant step length when speed jitter is 0', () => {
+    const { out } = stepLengths(0);
+    for (const d of out) expect(d).toBeCloseTo(base, 6);
+  });
+
+  it('counts bounces in the view and keeps the count monotonic', () => {
+    const { eng } = mk({ blip: { speed: 12 }, round: { limitMs: 10_000_000 } }, 4);
+    let last = eng.viewFor('X').dot.bounces ?? -1;
+    expect(last).toBe(0);
+    for (let i = 0; i < 30 * 120; i++) {
+      eng.tick();
+      const n = eng.viewFor('X').dot.bounces as number;
+      expect(n).toBeGreaterThanOrEqual(last);
+      expect(n - last).toBeLessThanOrEqual(1);
+      last = n;
+    }
+    expect(last).toBeGreaterThan(5);
+  });
+
+  it('replays configs from before the new fields identically to the old engine (no NaN, no extra rng draw)', () => {
+    const run = (cfg: GameConfig) => {
+      const eng = new Engine(cfg, 77, 'realtime');
+      const trail: number[] = [];
+      for (let i = 0; i < 30 * 300; i++) {
+        eng.tick();
+        trail.push(eng.blip.x, eng.blip.y, eng.blip.heading);
+      }
+      return trail;
+    };
+    const explicit = buildConfig('standard', { round: { limitMs: 10_000_000 }, blip: { bounceJitterDeg: 8, bounceSpeedJitter: 0 } });
+    const old = structuredClone(explicit) as unknown as { blip: Record<string, unknown> };
+    delete old.blip.bounceSpeedJitter;
+    delete old.blip.bounceJitterDeg;
+    const a = run(old as unknown as GameConfig);
+    expect(a.every(Number.isFinite)).toBe(true);
+    expect(a).toEqual(run(explicit));
   });
 });
