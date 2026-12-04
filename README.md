@@ -113,6 +113,20 @@ kubectl create secret generic gtb-keys --from-literal=GTB_API_KEYS="$(openssl ra
 * **Security:** pin the base image by digest (`FROM node:22-slim@sha256:...`) for reproducible builds; use long random keys, keep them in a secret store rather than the image, keep the container non-root, and
   do not expose the port without TLS.
 
+### Fly.io
+
+`fly.toml` deploys the same Dockerfile as one always-on machine (no volume, so match logs are lost on restart).
+Match state is in memory, so the app **must run on exactly one machine**, and `fly.toml` cannot enforce that:
+
+```bash
+fly apps create griptheblip                     # or another name; update `app` in fly.toml to match
+fly secrets set GTB_API_KEYS="$(openssl rand -hex 24)"
+fly deploy --ha=false                           # first deploy: a plain `fly deploy` creates 2 machines
+fly scale count 1                               # existing app with more than one machine
+```
+
+Auto-stop is deliberately off (`auto_stop_machines = "off"`): stopping an idle-looking machine would end running matches.
+
 ## Bots
 
 ```bash
