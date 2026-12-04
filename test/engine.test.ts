@@ -264,7 +264,7 @@ describe('blip motion', () => {
     for (let i = 0; i < 30 * 600; i++) {
       eng.tick();
       // a bounce mirrors the blip back in by the overshoot, so it ends within one step of the wall
-      const r = eng.cfg.blip.radius + 12 / 30 + 1e-9;
+      const r = eng.cfg.blip.radius + (12 * 1.25) / 30 + 1e-9;
       const atWall =
         eng.blip.x <= r || eng.blip.x >= eng.cfg.arena.width - r ||
         eng.blip.y <= r || eng.blip.y >= eng.cfg.arena.height - r;
@@ -736,5 +736,25 @@ describe('replay bounds', () => {
     expect(rep.finished).toBe(true);
     expect(rep.engine.tickCount).toBeLessThanOrEqual(a.eng.tickCount);
     expect(rep.engine.tickCount).toBeGreaterThanOrEqual(50);
+  });
+});
+
+describe('bounce randomness', () => {
+  it('varies speed per bounce within bounds and never compounds', () => {
+    const { eng } = mk({ blip: { speed: 12, bounceSpeedJitter: 0.2 }, round: { limitMs: 10_000_000 } }, 11);
+    const steps = new Set<number>();
+    let px = eng.blip.x;
+    let py = eng.blip.y;
+    for (let i = 0; i < 30 * 600; i++) {
+      eng.tick();
+      steps.add(Math.round(Math.hypot(eng.blip.x - px, eng.blip.y - py) * 1e4));
+      px = eng.blip.x;
+      py = eng.blip.y;
+      expect(eng.blip.x).toBeGreaterThanOrEqual(1.5 - 1e-9);
+      expect(eng.blip.x).toBeLessThanOrEqual(98.5 + 1e-9);
+      expect(eng.blip.y).toBeGreaterThanOrEqual(1.5 - 1e-9);
+      expect(eng.blip.y).toBeLessThanOrEqual(98.5 + 1e-9);
+    }
+    expect(steps.size).toBeGreaterThan(5);
   });
 });

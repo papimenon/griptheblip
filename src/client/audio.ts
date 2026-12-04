@@ -34,6 +34,28 @@ export class Sound {
     this.gain?.gain.setTargetAtTime(ring > 0.002 ? 0.05 + 0.05 * ring : 0, t, 0.06);
   }
 
+  /** Short percussive blip on a wall bounce; `pitch` (0..1) varies the note a little. Silent if audio is unavailable. */
+  bounce(pitch = 0.5): void {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running') return;
+    try {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      const t0 = ctx.currentTime;
+      o.type = 'sine';
+      o.frequency.setValueAtTime(520 + 260 * pitch, t0);
+      o.frequency.exponentialRampToValueAtTime(300 + 100 * pitch, t0 + 0.09);
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.exponentialRampToValueAtTime(0.12, t0 + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.1);
+      o.connect(g).connect(ctx.destination);
+      o.start(t0);
+      o.stop(t0 + 0.12);
+    } catch {
+      /* audio is optional */
+    }
+  }
+
   fanfare(): void {
     const ctx = this.ctx;
     if (!ctx) return;

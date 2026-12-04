@@ -9,6 +9,7 @@ import type {
   SpectatorView,
 } from '../shared/types';
 import { Sound } from './audio';
+import { BounceDetector } from './bounce';
 import { clockLevel, formatClock } from './clock';
 import { RingSmoother, drawArena } from './render';
 
@@ -23,6 +24,7 @@ const screens: Screen[] = ['lobby', 'waiting', 'game', 'end'];
 const show = (s: Screen) => screens.forEach((x) => $(x).classList.toggle('hidden', x !== s));
 
 const sound = new Sound();
+const bounces = new BounceDetector();
 const ring = new RingSmoother();
 
 let ws: WebSocket | null = null;
@@ -207,6 +209,11 @@ function setupGameScreen(message: string): void {
 
 function onView(v: PlayerView | SpectatorView): void {
   lastView = v;
+  if (v.status === 'playing') {
+    if (bounces.update(v.dot.x, v.dot.y, v.arena, v.dot.r)) sound.bounce(Math.random());
+  } else {
+    bounces.reset();
+  }
   if (role === 'player' && !ended && !$('waiting').classList.contains('hidden')) show('game');
   if (v.status === 'playing') sawPlaying = true;
   const cd = $('countdown');

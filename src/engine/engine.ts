@@ -53,6 +53,8 @@ export class Engine {
   private lastInputTick = 0;
   private cooldownUntilMs = 0;
   holdTicks = 0;
+  /** multiplier on blip speed, redrawn on every wall bounce (real-time mode) */
+  private speedScale = 1;
   private countdownTicks = 0;
   timeToWinMs = 0;
   roundTimeMs = 0;
@@ -86,6 +88,7 @@ export class Engine {
   private startRound(): void {
     const { cfg, rng } = this;
     this.round += 1;
+    this.speedScale = 1;
     this.mapping = {
       X: rng() < 0.5 ? { A: 1, B: -1 } : { A: -1, B: 1 },
       Y: rng() < 0.5 ? { A: 1, B: -1 } : { A: -1, B: 1 },
@@ -318,7 +321,7 @@ export class Engine {
   private stepBlip(distanceOverride?: number): void {
     const { cfg, blip: b, dtSec } = this;
     const c = cfg.blip;
-    const dist = distanceOverride ?? c.speed * dtSec;
+    const dist = distanceOverride ?? c.speed * this.speedScale * dtSec;
     b.x += Math.cos(b.heading) * dist;
     b.y += Math.sin(b.heading) * dist;
 
@@ -340,6 +343,7 @@ export class Engine {
     if (hit) {
       const jitter = (this.rng() * 2 - 1) * c.bounceJitterDeg * (Math.PI / 180);
       b.heading += jitter;
+      this.speedScale = 1 + (this.rng() * 2 - 1) * c.bounceSpeedJitter;
       // the jitter must never turn the blip back into the wall it just left
       const dx = Math.cos(b.heading);
       const dy = Math.sin(b.heading);

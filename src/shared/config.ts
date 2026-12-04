@@ -7,6 +7,8 @@ export interface GameConfig {
     radius: number;
     /** wall bounces reflect the heading, then add a random angle within +/- this many degrees */
     bounceJitterDeg: number;
+    /** each wall bounce redraws the speed as base * (1 +/- this fraction); never compounds, so it cannot collapse or explode */
+    bounceSpeedJitter: number;
     /** units / second in real-time mode */
     speed: number;
   };
@@ -39,7 +41,8 @@ export const STANDARD: GameConfig = {
   arena: { width: 100, height: 100 },
   blip: {
     radius: 1.5,
-    bounceJitterDeg: 8,
+    bounceJitterDeg: 20,
+    bounceSpeedJitter: 0.2,
     speed: 12,
   },
   square: { size: 18, speed: 30, minStartDistance: 30 },
