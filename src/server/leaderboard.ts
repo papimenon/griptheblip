@@ -26,7 +26,7 @@ export interface MatchRecord {
 export interface PairStats {
   /** 1-based; ties share a rank (1,1,3). null while below the minimum-games threshold. */
   rank: number | null;
-  /** Stable unordered-pair key, e.g. "agent:ada|agent:bo". */
+  /** Stable unordered-pair key (opaque; JSON-encoded sorted identities). */
   key: string;
   players: [SeatIdentity, SeatIdentity];
   games: number;
@@ -34,6 +34,7 @@ export interface PairStats {
   losses: number;
   winRate: number;
   bestTimeMs: number | null;
+  /** mean time-to-catch, full precision (round for display only) */
   avgTimeMs: number | null;
   qualified: boolean;
 }
@@ -53,23 +54,25 @@ export function seatIdentity(raw: unknown): SeatIdentity {
   return { name: name || ANONYMOUS, kind: r.kind === 'agent' ? 'agent' : 'human' };
 }
 
-const idKey = (s: SeatIdentity): string => `${s.kind}:${s.name.toLowerCase()}`;
+/** JSON-encoded so no name can forge another identity's key (no delimiter to collide on). */
+const idKey = (s: SeatIdentity): string => JSON.stringify([s.kind, s.name.toLowerCase()]);
 
 /** Unordered: the same two identities give the same key whichever seat they sat in. */
 export function pairKey(a: SeatIdentity, b: SeatIdentity): string {
-  return [idKey(a), idKey(b)].sort().join('|');
+  return JSON.stringify([idKey(a), idKey(b)].sort());
 }
 
 /** Reduce one match's log lines to a record, or null if it never finished as a win/loss (lobby, abandoned, malformed). */
 export function recordFromLog(lines: readonly LogLine[]): MatchRecord | null {
   const meta = lines.find((l) => l.k === 'meta') as { matchId?: unknown; config?: { preset?: unknown } } | undefined;
-  const start = lines.find((l) => l.k === 'start') as { seats?: Record<string, unknown> } | undefined;
+  const start = lines.find((l) => l.k === 'start') as { seats?: Record<string, unknown> | null } | undefined;
   const end = lines.find((l) => l.k === 'end') as { result?: unknown; timeToWinMs?: unknown} | undefined;
-  if (!start?.seats || !end) return null;
+  if (!start?.seats || typeof start.seats !== 'object' || !end) return null;
   if (end.result !== 'win' && end.result !== 'lost') return null;
-  if (!start.seats.X || !start.seats.Y) return null;
+  const isObj = (v: unknown): boolean => typeof v === 'object' && v !== null && !Array.isArray(v);
+  if (!isObj(start.seats.X) || !isObj(start.seats.Y)) return null;
   const won = end.result === 'win';
-  const t = typeof end.timeToWinMs === 'number' && end.timeToWinMs > 0 ? end.timeToWinMs : null;
+  const t = typeof end.timeToWinMs === 'number' && Number.isFinite(end.timeToWinMs) && end.timeToWinMs > 0 ? end.timeToWinMs : null;
   return {
     matchId: typeof meta?.matchId === 'string' ? meta.matchId : '',
     difficulty: typeof meta?.config?.preset === 'string' ? meta.config.preset : null,
@@ -91,7 +94,7 @@ export function aggregate(records: readonly MatchRecord[], opts: LeaderboardOpti
   const minGames = Math.max(1, Math.floor(opts.minGames ?? DEFAULT_MIN_GAMES));
   const kind = opts.kind ?? 'agent';
   const seen = new Set<string>();
-  const acc = new Map<string, { players: [SeatIdentity, SeatIdentity]; games: number; wins: number; times: number[] }>();
+  const acc = new Map<string, { players: [SeatIdentity, SeatIdentity]; games: number; wins: number; timed: number; sum: number; best: number }>();
 
   for (const r of records) {
     if (r.matchId) {
@@ -104,13 +107,17 @@ export function aggregate(records: readonly MatchRecord[], opts: LeaderboardOpti
     let e = acc.get(key);
     if (!e) {
       const sorted = [...r.seats].sort((a, b) => idKey(a).localeCompare(idKey(b))) as [SeatIdentity, SeatIdentity];
-      e = { players: sorted, games: 0, wins: 0, times: [] };
+      e = { players: sorted, games: 0, wins: 0, timed: 0, sum: 0, best: Infinity };
       acc.set(key, e);
     }
     e.games++;
     if (r.won) {
       e.wins++;
-      if (r.timeToWinMs !== null) e.times.push(r.timeToWinMs);
+      if (r.timeToWinMs !== null) {
+        e.timed++;
+        e.sum += r.timeToWinMs;
+        e.best = Math.min(e.best, r.timeToWinMs);
+      }
     }
   }
 
@@ -122,8 +129,8 @@ export function aggregate(records: readonly MatchRecord[], opts: LeaderboardOpti
     wins: e.wins,
     losses: e.games - e.wins,
     winRate: e.wins / e.games,
-    bestTimeMs: e.times.length ? Math.min(...e.times) : null,
-    avgTimeMs: e.times.length ? Math.round(e.times.reduce((a, b) => a + b, 0) / e.times.length) : null,
+    bestTimeMs: e.timed ? e.best : null,
+    avgTimeMs: e.timed ? e.sum / e.timed : null,
     qualified: e.games >= minGames,
   }));
 
@@ -169,7 +176,15 @@ export class LogDirReader {
 
   constructor(private readonly dir: string | null) {}
 
-  async read(): Promise<MatchRecord[]> {
+  private inflight: Promise<MatchRecord[]> | null = null;
+
+  /** Concurrent callers share one directory scan. */
+  read(): Promise<MatchRecord[]> {
+    if (!this.inflight) this.inflight = this.scan().finally(() => (this.inflight = null));
+    return this.inflight;
+  }
+
+  private async scan(): Promise<MatchRecord[]> {
     if (!this.dir) return [];
     let names: string[];
     try {

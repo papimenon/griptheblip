@@ -11,7 +11,10 @@ function cell(tr: HTMLElement, text: string, cls?: string, th = false): void {
   tr.appendChild(c);
 }
 
+let latest = 0;
+
 async function load(): Promise<void> {
+  const mine = ++latest; // only the most recent request may update the page
   const kind = $<HTMLSelectElement>('lb-kind').value;
   const diff = $<HTMLSelectElement>('lb-diff').value;
   const qs = new URLSearchParams({ kind });
@@ -24,11 +27,13 @@ async function load(): Promise<void> {
     if (!res.ok) throw new Error(String(res.status));
     data = (await res.json()) as typeof data;
   } catch {
+    if (mine !== latest) return;
     status.textContent = 'Could not load the leaderboard.';
     status.classList.remove('hidden');
     table.classList.add('hidden');
     return;
   }
+  if (mine !== latest) return;
   $('min').textContent = String(data.minGames);
   const body = $('lb-body');
   body.replaceChildren();

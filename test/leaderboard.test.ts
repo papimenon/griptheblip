@@ -30,6 +30,14 @@ describe('pairKey', () => {
   });
 });
 
+describe('pairKey collisions', () => {
+  it('cannot be forged through delimiters in names', () => {
+    expect(pairKey(ag('a'), ag('b|agent:c'))).not.toBe(pairKey(ag('a|agent:b'), ag('c')));
+    const rows = aggregate([rec(ag('a'), ag('b|agent:c'), true, 1000), rec(ag('a|agent:b'), ag('c'), false)], { minGames: 1 });
+    expect(rows).toHaveLength(2);
+  });
+});
+
 describe('recordFromLog', () => {
   const seats = { X: { who: 'p1', name: 'Ada', kind: 'agent' }, Y: { who: 'p2', name: 'Bo', kind: 'agent' } };
   it('reads a win with identities, difficulty and time', () => {
@@ -46,6 +54,14 @@ describe('recordFromLog', () => {
     const r = recordFromLog(log({ X: { who: 'p1' }, Y: { who: 'p2', name: '  ' } }, { result: 'lost' }));
     expect(r?.seats).toEqual([hu('Anonymous'), hu('Anonymous')]);
     expect(r?.won).toBe(false);
+  });
+  it('rejects malformed seats and ignores non-finite or non-positive times', () => {
+    expect(recordFromLog(log({ X: null, Y: seats.Y }, { result: 'win', timeToWinMs: 1 }))).toBeNull();
+    expect(recordFromLog(log({ X: 'Ada', Y: seats.Y }, { result: 'win', timeToWinMs: 1 }))).toBeNull();
+    expect(recordFromLog([{ k: 'start', seats: 'nope' }, { k: 'end', result: 'win' }])).toBeNull();
+    for (const bad of [Infinity, NaN, -5, 0, '12']) {
+      expect(recordFromLog(log(seats, { result: 'win', timeToWinMs: bad }))).toMatchObject({ won: true, timeToWinMs: null });
+    }
   });
   it('skips torn JSONL lines', () => {
     expect(parseJsonl('{"k":"meta"}\n{"k":"sta')).toEqual([{ k: 'meta' }]);
@@ -71,6 +87,55 @@ describe('aggregate', () => {
     );
     expect(rows.map((r) => r.players[0].name)).toEqual(['C', 'A', 'E']);
     expect(rows.map((r) => r.rank)).toEqual([1, 2, 3]);
+  });
+
+  it('breaks exact average ties by best time', () => {
+    const rows = aggregate(
+      [
+        rec(ag('H'), ag('I'), true, 3000), rec(ag('H'), ag('I'), true, 5000),
+        rec(ag('G'), ag('J'), true, 2000), rec(ag('G'), ag('J'), true, 6000),
+      ],
+      { minGames: 2 },
+    );
+    expect(rows.map((r) => r.avgTimeMs)).toEqual([4000, 4000]);
+    expect(rows.map((r) => [r.players[0].name, r.rank])).toEqual([['G', 1], ['H', 2]]);
+  });
+
+  it('breaks full ties of rate, average and best by more games', () => {
+    const rows = aggregate(
+      [
+        rec(ag('P'), ag('Q'), true, 2000), rec(ag('P'), ag('Q'), true, 2000),
+        rec(ag('R'), ag('S'), true, 2000), rec(ag('R'), ag('S'), true, 2000), rec(ag('R'), ag('S'), true, 2000),
+      ],
+      { minGames: 1 },
+    );
+    expect(rows.map((r) => [r.players[0].name, r.games, r.rank])).toEqual([['R', 3, 1], ['P', 2, 2]]);
+  });
+
+  it('ranks on full-precision averages, not rounded ones', () => {
+    // A averages 1000.33 ms (rounds to 1000) over 3 games; B averages exactly 1000 over 2.
+    const rows = aggregate(
+      [
+        rec(ag('A'), ag('A2'), true, 1000), rec(ag('A'), ag('A2'), true, 1000), rec(ag('A'), ag('A2'), true, 1001),
+        rec(ag('B'), ag('B2'), true, 1000), rec(ag('B'), ag('B2'), true, 1000),
+      ],
+      { minGames: 1 },
+    );
+    expect(rows.map((r) => r.players[0].name)).toEqual(['B', 'A']);
+    expect(rows[1]?.avgTimeMs).toBeCloseTo(1000.333, 2);
+  });
+
+  it('handles a very large number of wins for one pair', () => {
+    const many = Array.from({ length: 250_000 }, (_, i) => ({ ...rec(ag('A'), ag('B'), true, 1000 + (i % 7)), matchId: `big${i}` }));
+    const rows = aggregate(many, { minGames: 1 });
+    expect(rows[0]).toMatchObject({ games: 250_000, wins: 250_000, bestTimeMs: 1000 });
+  });
+
+  it('dedupes the same match arriving from disk and from memory', () => {
+    const lines = log({ X: { name: 'A', kind: 'agent' }, Y: { name: 'B', kind: 'agent' } }, { result: 'win', timeToWinMs: 3000 }, 'same');
+    const fromDisk = recordFromLog(parseJsonl(lines.map((l) => JSON.stringify(l)).join('\n')));
+    const fromMemory = recordFromLog(lines);
+    expect(aggregate([fromDisk, fromMemory].filter((r) => r !== null), { minGames: 1 })[0]?.games).toBe(1);
   });
 
   it('puts pairs below the minimum-games threshold after ranked ones, unranked', () => {
