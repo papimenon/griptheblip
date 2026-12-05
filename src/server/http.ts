@@ -4,6 +4,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { PRESETS, PRESET_NAMES, buildConfig } from '../shared/config';
 import type { AgentService } from './agents';
+import { DEFAULT_MIN_GAMES, LogDirReader, aggregate, recordFromLog } from './leaderboard';
 import { ApiError } from './errors';
 import type { McpHttpHandler } from './mcp';
 import type { MatchManager } from './matchManager';
@@ -16,6 +17,8 @@ export interface HttpDeps {
   /** static API keys accepted for the agent API and MCP endpoint */
   apiKeys: string[];
   publicDir: string;
+  /** directory of match JSONL logs; finished matches there feed the leaderboard (in-memory ended matches always do) */
+  logDir?: string | null;
   /** match creations allowed per client address per minute (default 10) */
   createsPerMinute?: number;
 }
@@ -79,6 +82,7 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
 export function createHttpServer(deps: HttpDeps): Server {
   const { manager, agents, mcp } = deps;
   const createLog = new Map<string, number[]>();
+  const logReader = new LogDirReader(deps.logDir ?? null);
 
   const checkCreateQuota = (ip: string): void => {
     const now = Date.now();
@@ -170,6 +174,26 @@ export function createHttpServer(deps: HttpDeps): Server {
         preset: m.cfg.preset,
         chat: m.cfg.chat.enabled,
       });
+    }
+
+    // Public like /log: only display names, kinds and results of finished matches (no ids or tokens).
+    if (path === '/api/leaderboard' && method === 'GET') {
+      const q = url.searchParams;
+      const kind = q.get('kind') ?? 'agent';
+      if (kind !== 'agent' && kind !== 'all') throw new ApiError(400, 'invalid_request', 'kind must be agent or all');
+      const mg = q.get('min_games');
+      const minGames = mg === null ? DEFAULT_MIN_GAMES : Number(mg);
+      if (!Number.isInteger(minGames) || minGames < 1 || minGames > 1000) throw new ApiError(400, 'invalid_request', 'min_games must be an integer 1-1000');
+      const difficulty = q.get('difficulty') ?? undefined;
+      if (difficulty !== undefined && !PRESET_NAMES.includes(difficulty as (typeof PRESET_NAMES)[number])) {
+        throw new ApiError(400, 'invalid_request', 'difficulty must be one of ' + PRESET_NAMES.join(', '));
+      }
+      const records = [
+        ...manager.endedMatches().map((m) => recordFromLog(m.log.lines)),
+        ...(await logReader.read()),
+      ].filter((r) => r !== null);
+      const pairs = aggregate(records, { minGames, kind, ...(difficulty ? { difficulty } : {}) });
+      return json(res, 200, { kind, difficulty: difficulty ?? null, minGames, pairs });
     }
 
     const logMatch = /^\/api\/matches\/([\w-]+)\/log$/.exec(path);
