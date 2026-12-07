@@ -19,3 +19,7 @@ h1 span{color:var(--red)}
 .teaser .line{font-size:1.5rem;color:var(--fg);font-weight:600;margin-top:1.75rem}
 footer{padding:1.5rem;text-align:center;color:var(--mute);font-size:.9rem}
 @media(prefers-reduced-motion:reduce){.play{animation:none;transition:none}}
+.sub{margin:1.5rem 0 0;font-size:1rem}
+.sub a{color:var(--mute);text-underline-offset:.25em;padding:.4rem .6rem}
+.sub a:hover{color:var(--fg)}
+.sub a:focus-visible{outline:2px solid #fff;outline-offset:2px;color:var(--fg)}
