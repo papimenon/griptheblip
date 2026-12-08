@@ -224,7 +224,7 @@ export function createHttpServer(deps: HttpDeps): Server {
       const tok = req.headers['x-spectator-token'];
       const hasCred = authenticate(req, deps.apiKeys) !== null;
       const isParticipant = typeof pid === 'string' && m.participants.has(pid);
-      const isSpectator = typeof tok === 'string' && tok.length > 0 && digest(tok).equals(digest(m.spectatorToken));
+      const isSpectator = typeof tok === 'string' && tok.length > 0 && timingSafeEqual(digest(tok), digest(m.spectatorToken));
       if (!hasCred && !isParticipant && !isSpectator) {
         const gave = req.headers['authorization'] || req.headers['x-api-key'] || pid || tok;
         throw new ApiError(gave ? 403 : 401, gave ? 'forbidden' : 'unauthorized');
