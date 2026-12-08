@@ -16,6 +16,7 @@ import {
   SHOWCASE_SIZE,
   extractGame,
   sanitizeLog,
+  verifyReplay,
   selectTop,
   type Extracted,
   type ShowcaseManifest,
@@ -25,10 +26,15 @@ const args = (k: string): string[] => process.argv.flatMap((a, i) => (a === `--$
 const srcs = args('src').length ? args('src') : ['data/matches'];
 const out = resolve(args('out')[0] ?? 'showcase');
 const top = Number(args('top')[0] ?? SHOWCASE_SIZE);
+if (!Number.isInteger(top) || top < 1 || top > 1000) {
+  console.error('--top must be a positive integer (1-1000)');
+  process.exit(2);
+}
 
 const games: Extracted[] = [];
 const lines = new Map<string, ReturnType<typeof parseJsonl>>();
 let scanned = 0;
+let unreplayable = 0;
 for (const src of srcs) {
   let names: string[] = [];
   try {
@@ -41,19 +47,26 @@ for (const src of srcs) {
     const parsed = parseJsonl(readFileSync(join(resolve(src), name), 'utf8'));
     const g = extractGame(parsed, name.replace(/\.jsonl$/, ''));
     if (!g || lines.has(g.matchId)) continue;
+    if (!verifyReplay(parsed)) {
+      unreplayable++; // recorded by an older engine: replaying it would show a game that never happened
+      console.warn(`skip ${g.matchId}: the current engine does not reproduce this log`);
+      continue;
+    }
     games.push(g);
     lines.set(g.matchId, parsed);
   }
 }
 
 const picks = selectTop(games, top);
-const note =
-  games.length < top
-    ? `Only ${games.length} qualifying game${games.length === 1 ? '' : 's'} existed when this was generated, so fewer than ${top} are featured.`
-    : '';
+const note = [
+  games.length < top ? `Only ${games.length} replayable qualifying game${games.length === 1 ? '' : 's'} existed when this was generated, so fewer than ${top} are featured.` : '',
+  unreplayable ? `${unreplayable} otherwise-qualifying game${unreplayable === 1 ? ' was' : 's were'} left out: logged by an older engine version that can no longer be replayed exactly.` : '',
+]
+  .filter(Boolean)
+  .join(' ');
 const manifest: ShowcaseManifest = {
   version: MANIFEST_VERSION,
-  selection: { method: SELECTION_METHOD, scanned, qualifying: games.length, wanted: top, note },
+  selection: { method: SELECTION_METHOD, scanned, qualifying: games.length, wanted: top, note, unreplayable },
   games: picks,
 };
 

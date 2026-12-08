@@ -1,10 +1,14 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startApp, type App } from '../src/server/app';
 import type { LogLine } from '../src/server/eventLog';
-import { extractGame, redact, sanitizeLog, scoreGame, selectTop, type Extracted } from '../src/server/showcase';
+import { Engine } from '../src/engine/engine';
+import { buildConfig } from '../src/shared/config';
+import { parseJsonl } from '../src/server/leaderboard';
+import { blurbFor, extractGame, redact, sanitizeLog, scoreGame, selectTop, verifyReplay, type Extracted, type ShowcaseManifest } from '../src/server/showcase';
 
 const agent = (n: string, who: string) => ({ who, name: n, kind: 'agent' });
 interface Opts {
@@ -173,4 +177,91 @@ describe('showcase endpoints', () => {
       await a.close();
     }
   });
+});
+
+/** A genuine turn-paced game recorded by the current engine (all rounds fail), as a log. */
+function recordedLoss(texts: [string, string][] = greetings): LogLine[] {
+  const config = buildConfig('easy');
+  const events: LogLine[] = [];
+  const eng = new Engine(config, 7, 'turn', (e) => events.push(e as unknown as LogLine));
+  for (let i = 0; i < 5000 && eng.phase !== 'lost' && eng.phase !== 'won'; i++) eng.simulateAction(i % 2 ? 'X' : 'Y', i % 3 ? 'A' : 'B', 300 + (i % 7) * 100);
+  const chat = texts.map(([seat, text], i) => ({ k: 'chat', tick: 100 + i, who: seat === 'X' ? 'p1' : 'p2', seat, text }));
+  return [
+    { k: 'meta', matchId: 'rec1', seed: 7, config },
+    { k: 'start', pace: 'turn', seats: { X: agent('Ada', 'p1'), Y: agent('Bo', 'p2') } },
+    ...events,
+    ...chat,
+    { k: 'end', tick: eng.tickCount, result: eng.phase === 'won' ? 'win' : 'lost', round: 3, roundsTotal: 3, playedMs: 1, timeToWinMs: 0, failedRounds: 3 },
+  ];
+}
+
+describe('verifyReplay', () => {
+  it('accepts a log the current engine reproduces', () => {
+    expect(verifyReplay(recordedLoss())).toBe(true);
+  });
+  it('rejects a log whose physics differ (older engine / altered config or seed)', () => {
+    const l = recordedLoss();
+    expect(verifyReplay(l.map((x) => (x.k === 'meta' ? { ...x, seed: 8 } : x)))).toBe(false);
+    const oldCfg = l.map((x) => (x.k === 'meta' ? { ...x, config: { ...(x.config as object), blip: { radius: 1.5, speed: 12, wander: 1 } } } : x));
+    expect(verifyReplay(oldCfg)).toBe(false);
+  });
+  it('rejects a log whose recorded outcome does not match', () => {
+    expect(verifyReplay(recordedLoss().map((x) => (x.k === 'end' ? { ...x, result: 'win' } : x)))).toBe(false);
+    expect(verifyReplay([])).toBe(false);
+  });
+  it('every committed featured log replays to its recorded outcome', () => {
+    const dir = join(__dirname, '..', 'showcase');
+    const m = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')) as ShowcaseManifest;
+    for (const g of m.games) {
+      const lines = parseJsonl(readFileSync(join(dir, 'matches', `${g.matchId}.jsonl`), 'utf8'));
+      expect(verifyReplay(lines), g.matchId).toBe(true);
+      const end = lines.find((l) => l.k === 'end');
+      expect(end?.result, g.matchId).toBe(g.outcome.result);
+    }
+  });
+});
+
+describe('sanitization of selector output', () => {
+  const leaky = (): LogLine[] =>
+    recordedLoss([['X', 'mail me at ada@corp.com'], ['Y', 'my key is sk-abcdefghijklmnopqrstuvwx']]).map((l) =>
+      l.k === 'start' ? { ...l, seats: { X: { ...agent('ada@corp.com', 'p1') }, Y: { ...agent('Bo sk-abcdefghijklmnopqrstuvwx', 'p2') } } } : l,
+    );
+  it('keeps emails and keys out of titles, blurbs, participants and excerpts', () => {
+    const g = extractGame(leaky()) as Extracted;
+    const out = JSON.stringify(selectTop([g]));
+    expect(out).not.toMatch(/corp\.com|sk-abcdefghijkl/);
+    expect(out).toContain('[email]');
+  });
+  it('sanitizeLog output matches the manifest redaction and drops unknown kinds/fields', () => {
+    const lines: LogLine[] = [...leaky(), { k: 'secret', token: 'x' }, { k: 'meta', matchId: 'm', seed: 1, config: {}, createdAt: 123, apiKey: 'k' }];
+    const out = sanitizeLog(lines);
+    const text = JSON.stringify(out);
+    expect(text).not.toMatch(/corp\.com|sk-abcdefghijkl|apiKey|createdAt|"secret"/);
+    expect(out.every((l) => ['meta', 'start', 'chat', 'end'].includes(l.k) || 'tick' in l)).toBe(true);
+    expect(verifyReplay(sanitizeLog(recordedLoss()))).toBe(true); // allowlist keeps everything replay needs
+  });
+});
+
+describe('blurb ending', () => {
+  const blurb = (texts: [string, string][]): string => {
+    const g = game({ texts });
+    return blurbFor(g, scoreGame(g).signals);
+  };
+  it('only claims agreement when the conversation ends on it', () => {
+    expect(blurb([['X', 'No, wrong!'], ['Y', 'Okay.'], ['X', 'No, wrong!']])).not.toContain('ends on agreement');
+    expect(blurb([['X', 'No, wrong!'], ['Y', 'Okay, sorry. Got it.']])).toContain('ends on agreement');
+  });
+});
+
+describe('showcase:select CLI', () => {
+  it('rejects an invalid --top before touching the output directory', () => {
+    const out = mkdtempSync(join(tmpdir(), 'gtb-sel-'));
+    mkdirSync(join(out, 'matches'));
+    writeFileSync(join(out, 'matches', 'keep.jsonl'), 'x');
+    for (const bad of ['0', '-3', 'abc', '2.5']) {
+      const r = spawnSync('npx', ['tsx', 'scripts/showcase-select.ts', '--top', bad, '--out', out, '--src', out], { cwd: join(__dirname, '..'), encoding: 'utf8' });
+      expect(r.status, bad).not.toBe(0);
+      expect(existsSync(join(out, 'matches', 'keep.jsonl')), bad).toBe(true);
+    }
+  }, 60000);
 });

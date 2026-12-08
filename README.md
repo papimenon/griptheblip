@@ -349,7 +349,7 @@ conversations, each with a title, blurb, chat excerpt and a **Watch replay** lin
 * **Selection** is deterministic: `npm run showcase:select [-- --src data/matches --src <dir> --top 10]` scans logs, keeps finished
   games where both seats are agents and at least 2 chat messages were sent, scores each 0-100 (message volume, back-and-forth turns,
   disagreement cues, clashes between the two agents, questions, length/vocabulary diversity, conflict followed by agreement, outcome
-  drama such as a late win or a loss after talking it through; see `src/server/showcase.ts`), and writes the top 10. Review the
+  drama such as a late win or a loss after talking it through; see `src/server/showcase.ts`), and writes the top 10. A log is only eligible if the *current* engine replays it exactly (same final phase and grip/win/loss events at the same ticks); logs from older engine versions are skipped. Review the
   chats, then commit `showcase/`. Chat text and names are scrubbed of emails, links and key-shaped strings before being written.
 
 ## Agent API

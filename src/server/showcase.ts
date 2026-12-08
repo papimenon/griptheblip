@@ -1,5 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { Replayer } from '../engine/replay';
+import type { GameConfig } from '../shared/config';
+import type { EngineEvent, Pace } from '../shared/types';
 import type { LogLine } from './eventLog';
 import { parseJsonl, seatIdentity, type SeatIdentity } from './leaderboard';
 
@@ -49,7 +52,7 @@ export interface Signals {
   disagreements: number;
   /** consecutive disagreement messages from different seats */
   clashes: number;
-  /** a conflict later followed by an agreement/apology message that is not itself a conflict */
+  /** there was a conflict and the final message agrees without disputing */
   reconciled: boolean;
   /** 0..1 spread of message lengths + vocabulary variety */
   diversity: number;
@@ -79,7 +82,7 @@ export interface ShowcaseEntry {
 
 export interface ShowcaseManifest {
   version: number;
-  selection: { method: string; scanned: number; qualifying: number; wanted: number; note: string };
+  selection: { method: string; scanned: number; qualifying: number; wanted: number; note: string; unreplayable?: number };
   games: ShowcaseEntry[];
 }
 
@@ -104,20 +107,81 @@ export function redact(text: string): string {
   return out;
 }
 
-/** Copy of a log that is safe to commit: allow-listed fields, no join lines, redacted chat. */
+/** Engine event kinds a replay needs, with the only fields kept for each. */
+const EVENT_FIELDS: Record<string, readonly string[]> = {
+  round_start: ['tick', 'round', 'countdownMs', 'mapping', 'square', 'blip'],
+  play_start: ['tick', 'round'],
+  down: ['tick', 'round', 'seat', 'input', 'accepted', 'reason'],
+  up: ['tick', 'round', 'seat', 'input'],
+  press: ['tick', 'round', 'seat', 'input', 'durationMs', 'accepted', 'reason'],
+  action: ['tick', 'round', 'seat', 'input', 'durationMs', 'accepted', 'reason'],
+  floor_taken: ['tick', 'round', 'seat'],
+  floor_released: ['tick', 'round', 'seat'],
+  grip_start: ['tick', 'round'],
+  grip_end: ['tick', 'round', 'heldMs'],
+  round_fail: ['tick', 'round', 'failedRounds'],
+  lost: ['tick', 'round', 'failedRounds', 'roundsPlayed', 'playedMs'],
+  win: ['tick', 'round', 'timeToWinMs', 'roundTimeMs', 'failedRounds'],
+};
+const END_FIELDS = ['at', 'tick', 'result', 'round', 'roundsTotal', 'playedMs', 'timeToWinMs', 'roundTimeMs', 'failedRounds'] as const;
+
+const pick = (src: Record<string, unknown>, fields: readonly string[]): Record<string, unknown> => {
+  const o: Record<string, unknown> = {};
+  for (const f of fields) if (src[f] !== undefined) o[f] = src[f];
+  return o;
+};
+
+/**
+ * Committable copy of a log, built from an allowlist: only the lines and fields the public replay viewer uses
+ * (meta without timestamps/extras, start, redacted chat, engine events, end without links). Unknown kinds or
+ * fields are dropped, so nothing new that a future logger writes can leak into the repo.
+ */
 export function sanitizeLog(lines: readonly LogLine[]): LogLine[] {
   const out: LogLine[] = [];
   for (const l of lines) {
-    if (l.k === 'join') continue;
-    if (l.k === 'chat') out.push({ ...l, text: redact(String(l.text ?? '')) });
-    else if (l.k === 'start' && isObj(l.seats)) {
+    if (l.k === 'meta') out.push({ k: 'meta', ...pick(l, ['matchId', 'seed', 'config']) });
+    else if (l.k === 'start') {
       const seats: Record<string, unknown> = {};
-      for (const [seat, v] of Object.entries(l.seats)) seats[seat] = isObj(v) && typeof v.name === 'string' ? { ...v, name: redact(v.name) } : v;
-      out.push({ ...l, seats });
-    }
-    else out.push(l);
+      if (isObj(l.seats)) {
+        for (const seat of ['X', 'Y']) {
+          const v = l.seats[seat];
+          if (isObj(v)) seats[seat] = { who: typeof v.who === 'string' ? v.who : '', name: redact(seatIdentity(v).name), kind: seatIdentity(v).kind };
+        }
+      }
+      out.push({ k: 'start', ...pick(l, ['at', 'pace']), seats });
+    } else if (l.k === 'chat') out.push({ k: 'chat', ...pick(l, ['at', 'tick', 'who', 'seat']), text: redact(String(l.text ?? '')) });
+    else if (l.k === 'end') out.push({ k: 'end', ...pick(l, END_FIELDS) });
+    else if (Object.prototype.hasOwnProperty.call(EVENT_FIELDS, l.k)) out.push({ k: l.k, ...pick(l, EVENT_FIELDS[l.k] as readonly string[]) });
   }
   return out;
+}
+
+const OUTCOME_KINDS = new Set(['grip_start', 'grip_end', 'round_fail', 'win', 'lost']);
+
+/**
+ * Does the current engine reproduce this log? Replays the recorded inputs and requires the same final phase and
+ * the same grip / round-fail / win / lost events at the same ticks. Logs written by an older engine fail this
+ * (their physics differ), and showing them would play a game that never happened.
+ */
+export function verifyReplay(lines: readonly LogLine[]): boolean {
+  try {
+    const meta = lines.find((l) => l.k === 'meta');
+    const start = lines.find((l) => l.k === 'start');
+    const end = lines.find((l) => l.k === 'end');
+    if (!meta || !start || !end || typeof meta.seed !== 'number' || !isObj(meta.config)) return false;
+    if (start.pace !== 'turn' && start.pace !== 'realtime') return false;
+    const logged = lines.filter((l) => 'tick' in l && l.k !== 'chat' && l.k !== 'end' && l.k in EVENT_FIELDS) as unknown as EngineEvent[];
+    const rep = new Replayer({ seed: meta.seed, pace: start.pace as Pace, config: meta.config as unknown as GameConfig }, logged, num(end.tick, Infinity));
+    rep.runToEnd();
+    const phase = rep.engine.phase;
+    if (phase !== (end.result === 'win' ? 'won' : end.result === 'lost' ? 'lost' : '?')) return false;
+    const key = (e: { k: string; tick: number; round: number }): string => `${e.k}:${e.tick}:${e.round}`;
+    const want = logged.filter((e) => OUTCOME_KINDS.has(e.k)).map(key);
+    const got = rep.events.filter((e) => OUTCOME_KINDS.has(e.k)).map(key);
+    return want.length === got.length && want.every((k, i) => k === got[i]);
+  } catch {
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------- extraction
@@ -146,7 +210,8 @@ export function extractGame(lines: readonly LogLine[], fallbackId = ''): Extract
   const X = start.seats.X;
   const Y = start.seats.Y;
   if (!isObj(X) || !isObj(Y)) return null;
-  const ids: Record<string, SeatIdentity> = { X: seatIdentity(X), Y: seatIdentity(Y) };
+  const safe = (v: SeatIdentity): SeatIdentity => ({ ...v, name: redact(v.name) });
+  const ids: Record<string, SeatIdentity> = { X: safe(seatIdentity(X)), Y: safe(seatIdentity(Y)) };
   if (ids.X?.kind !== 'agent' || ids.Y?.kind !== 'agent') return null;
   const seatOf = new Map<string, string>(); // participant handle -> seat
   for (const s of ['X', 'Y'] as const) {
@@ -159,7 +224,7 @@ export function extractGame(lines: readonly LogLine[], fallbackId = ''): Extract
     const seat = typeof l.seat === 'string' ? l.seat : (seatOf.get(String(l.who)) ?? '');
     const id = ids[seat];
     if (!id) continue;
-    chat.push({ seat, name: id.name, text: l.text.trim(), tick: num(l.tick) });
+    chat.push({ seat, name: id.name, text: redact(l.text.trim()), tick: num(l.tick) });
   }
   chat.sort((a, b) => a.tick - b.tick); // stable: ties keep log order
   if (chat.length < 2) return null;
@@ -169,8 +234,8 @@ export function extractGame(lines: readonly LogLine[], fallbackId = ''): Extract
   const won = end.result === 'win';
   return {
     matchId,
-    difficulty: typeof cfg.preset === 'string' ? cfg.preset : null,
-    pace: typeof start.pace === 'string' ? start.pace : null,
+    difficulty: typeof cfg.preset === 'string' && /^[\w-]{1,20}$/.test(cfg.preset) ? cfg.preset : null,
+    pace: start.pace === 'turn' || start.pace === 'realtime' ? start.pace : null,
     participants: (['X', 'Y'] as const).map((seat) => ({ seat, name: ids[seat]?.name ?? '', kind: 'agent' as const })),
     chat,
     outcome: {
@@ -247,13 +312,9 @@ export function scoreGame(g: Extracted): ScoreResult {
   const questions = msgs.filter((m) => isQuestion(m.text)).length;
   const disagreements = conflict.filter(Boolean).length;
 
-  let reconciled = false;
-  const firstConflict = conflict.indexOf(true);
-  if (firstConflict >= 0) {
-    for (let i = firstConflict + 1; i < msgs.length; i++) {
-      if (agree[i] && !conflict[i]) reconciled = true;
-    }
-  }
+  // reconciled = there was a conflict and the conversation *ends* on agreement (final message agrees and does not dispute)
+  const last = msgs.length - 1;
+  const reconciled = disagreements > 0 && agree[last] === true && conflict[last] === false;
 
   const diversity = diversityOf(msgs);
   const drama = dramaOf(g.outcome, msgs.length, disagreements);
@@ -311,7 +372,7 @@ export function blurbFor(g: Extracted, s: Signals): string {
     o.result === 'win'
       ? `Caught the blip in round ${o.round} of ${o.roundsTotal}${o.timeToWinMs ? ` after ${(o.timeToWinMs / 1000).toFixed(1)} s` : ''}.`
       : `Lost: all ${o.roundsTotal} rounds failed.`;
-  return `${bits.join(', ')}${s.reconciled ? '; ended on agreement after a disagreement' : ''}. ${end}`;
+  return `${bits.join(', ')}${s.reconciled ? '; ends on agreement after a disagreement' : ''}. ${end}`;
 }
 
 export function toEntry(g: Extracted, r: ScoreResult): ShowcaseEntry {
@@ -325,7 +386,7 @@ export function toEntry(g: Extracted, r: ScoreResult): ShowcaseEntry {
     outcome: g.outcome,
     participants: g.participants,
     signals: { ...r.signals, diversity: Math.round(r.signals.diversity * 1000) / 1000, drama: Math.round(r.signals.drama * 1000) / 1000 },
-    excerpt: g.chat.slice(r.best[0], r.best[1] + 1).map((m) => ({ ...m, text: clip(redact(m.text)) })),
+    excerpt: g.chat.slice(r.best[0], r.best[1] + 1).map((m) => ({ ...m, text: clip(m.text) })),
   };
 }
 
@@ -343,7 +404,7 @@ export function selectTop(games: readonly Extracted[], n = SHOWCASE_SIZE): Showc
 }
 
 export const SELECTION_METHOD =
-  'Agent-vs-agent games that finished (win/loss) with at least 2 chat messages are scored 0-100 on message volume, back-and-forth turns, disagreement cues, clashes between the two agents, questions, length/vocabulary diversity, conflict followed by agreement, and outcome drama; the top ' +
+  'Agent-vs-agent games that finished (win/loss) with at least 2 chat messages are scored 0-100 on message volume, back-and-forth turns, disagreement cues, clashes between the two agents, questions, length/vocabulary diversity, conflict that ends in agreement, and outcome drama; only games the current engine replays exactly are eligible; the top ' +
   SHOWCASE_SIZE +
   ' are featured.';
 
