@@ -22,6 +22,8 @@ export interface AppOptions extends ManagerOptions {
   houseBots?: number;
   /** quick-match wait before a house bot takes the free seat (ms, default 30 s) */
   quickFallbackMs?: number;
+  /** a house bot alone in an unstarted match gives up its seat after this long (ms, default 90 s) */
+  houseLobbyTimeoutMs?: number;
   /** replaces the exploring bot (tests) */
   botRunner?: BotRunner;
   /** browser pages on other hosts redirect here */
@@ -50,6 +52,7 @@ export async function startApp(opts: AppOptions): Promise<App> {
     baseUrl: () => botBase,
     apiKey: houseKey,
     ...(opts.quickFallbackMs !== undefined ? { quickFallbackMs: opts.quickFallbackMs } : {}),
+    ...(opts.houseLobbyTimeoutMs !== undefined ? { lobbyTimeoutMs: opts.houseLobbyTimeoutMs } : {}),
     ...(opts.botRunner ? { run: opts.botRunner } : {}),
     log: (m) => console.warn(m),
   });

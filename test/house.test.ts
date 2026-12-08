@@ -111,6 +111,37 @@ describe('AI partner limits', () => {
   });
 });
 
+describe('AI partner nobody joins', () => {
+  it('gives its seat up after the lobby timeout, which ends the bot run and frees the slot', async () => {
+    let seated = 0;
+    // stand-in bot: joins, then waits like the explorer does until its seat disappears
+    const runner: BotRunner = async (o) => {
+      const call = async (tool: string, body: object) => {
+        const r = await fetch(`${o.baseUrl}/api/agent/${tool}`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${o.apiKey}` }, body: JSON.stringify(body) });
+        const j = (await r.json()) as Record<string, string>;
+        if (!r.ok) throw new Error(j.error);
+        return j;
+      };
+      const { agent_id } = await call('register_agent', { display_name: o.name });
+      const { match_id } = await call('join_match', { join_code: o.code, agent_id });
+      seated += 1;
+      for (;;) await call('wait_for_update', { match_id, agent_id, timeout_s: 0.2 });
+    };
+    const app = await startApp({ port: 0, apiKeys: [KEY], publicDir: publicDir(), houseBots: 1, houseLobbyTimeoutMs: 300, botRunner: runner });
+    try {
+      const m = (await (await post(app.url + '/api/matches', { partner: 'bot' })).json()) as { matchId: string };
+      await sleep(150);
+      expect(seated).toBe(1);
+      expect(app.house.available).toBe(false);
+      await sleep(600);
+      expect(app.manager.get(m.matchId)?.players ?? []).toHaveLength(0);
+      expect(app.house.available).toBe(true);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
 describe('quick match', () => {
   let app: App;
   const calls: { code: string; name: string }[] = [];

@@ -14,6 +14,8 @@ export interface HouseOptions {
   apiKey: string;
   /** how long a quick-match player waits for a stranger before the house seats a bot (ms, default 30 s) */
   quickFallbackMs?: number;
+  /** a bot still alone in an unstarted match after this long gives its seat up (ms, default 90 s) */
+  lobbyTimeoutMs?: number;
   /** display name the bots play under (default "House bot") */
   botName?: string;
   /** injectable for tests; default: the exploring bot over the agent HTTP API */
@@ -36,6 +38,7 @@ export class HouseService {
   private readonly quick = new Map<PresetName, string>();
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
   private readonly fallbackMs: number;
+  private readonly lobbyTimeoutMs: number;
   private readonly name: string;
   private closed = false;
 
@@ -44,6 +47,7 @@ export class HouseService {
     private readonly opts: HouseOptions,
   ) {
     this.fallbackMs = opts.quickFallbackMs ?? 30_000;
+    this.lobbyTimeoutMs = opts.lobbyTimeoutMs ?? 90_000;
     this.name = opts.botName ?? 'House bot';
   }
 
@@ -77,7 +81,22 @@ export class HouseService {
       .finally(() => {
         this.active -= 1;
       });
+    // Nobody came (a visitor who asked for a partner and left): give the seat up so the bot is free for someone else.
+    // The bot's next call then fails with not_in_match, which ends its run and releases the slot.
+    this.later(this.lobbyTimeoutMs, () => {
+      if (match.status !== 'lobby') return;
+      for (const p of match.players) if (p.kind === 'agent' && p.via === 'http' && p.name === this.name) match.leave(p);
+    });
     return true;
+  }
+
+  private later(ms: number, fn: () => void): void {
+    const t = setTimeout(() => {
+      this.timers.delete(t);
+      fn();
+    }, ms);
+    t.unref?.();
+    this.timers.add(t);
   }
 
   /**
@@ -95,13 +114,10 @@ export class HouseService {
     const match = create();
     this.quick.set(preset, match.id);
     if (this.enabled) {
-      const t = setTimeout(() => {
-        this.timers.delete(t);
+      this.later(this.fallbackMs, () => {
         if (this.quick.get(preset) === match.id) this.quick.delete(preset);
         if (match.status === 'lobby' && match.players.length === 1) this.seatBot(match);
-      }, this.fallbackMs);
-      t.unref?.();
-      this.timers.add(t);
+      });
     }
     return { match, created: true };
   }
