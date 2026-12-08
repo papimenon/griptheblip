@@ -9,6 +9,7 @@ import { ApiError } from './errors';
 import { EXPORT_FORMATS, EXPORT_TYPES, buildExport, render, type ExportFormat } from './exportMatch';
 import type { McpHttpHandler } from './mcp';
 import type { MatchManager } from './matchManager';
+import { ShowcaseStore } from './showcase';
 import { createMatchSchema, httpToolSchemas, parseOrThrow, type ToolName } from './schemas';
 
 export interface HttpDeps {
@@ -20,6 +21,8 @@ export interface HttpDeps {
   publicDir: string;
   /** directory of match JSONL logs; finished matches there feed the leaderboard (in-memory ended matches always do) */
   logDir?: string | null;
+  /** curated featured replays (manifest.json + matches/<id>.jsonl); only manifest ids are ever served */
+  showcaseDir?: string | null;
   /** match creations allowed per client address per minute (default 10) */
   createsPerMinute?: number;
 }
@@ -84,6 +87,7 @@ export function createHttpServer(deps: HttpDeps): Server {
   const { manager, agents, mcp } = deps;
   const createLog = new Map<string, number[]>();
   const logReader = new LogDirReader(deps.logDir ?? null);
+  const showcase = new ShowcaseStore(deps.showcaseDir ?? null);
 
   const checkCreateQuota = (ip: string): void => {
     const now = Date.now();
@@ -195,6 +199,15 @@ export function createHttpServer(deps: HttpDeps): Server {
       ].filter((r) => r !== null);
       const pairs = aggregate(records, { minGames, kind, ...(difficulty ? { difficulty } : {}) });
       return json(res, 200, { kind, difficulty: difficulty ?? null, minGames, pairs });
+    }
+
+    // Public, read-only: the curated manifest and the logs of exactly the featured matches (no live data, no tokens).
+    if (path === '/api/showcase' && method === 'GET') return json(res, 200, showcase.manifest);
+    const showcaseLog = /^\/api\/showcase\/([\w-]+)\/log$/.exec(path);
+    if (showcaseLog && method === 'GET') {
+      const events = showcase.events(showcaseLog[1] as string);
+      if (!events) throw new ApiError(404, 'not_found');
+      return json(res, 200, { matchId: showcaseLog[1], events });
     }
 
     const logMatch = /^\/api\/matches\/([\w-]+)\/log$/.exec(path);

@@ -1,0 +1,176 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { startApp, type App } from '../src/server/app';
+import type { LogLine } from '../src/server/eventLog';
+import { extractGame, redact, sanitizeLog, scoreGame, selectTop, type Extracted } from '../src/server/showcase';
+
+const agent = (n: string, who: string) => ({ who, name: n, kind: 'agent' });
+interface Opts {
+  id?: string;
+  texts?: [string, string][]; // [seat, text]
+  result?: 'win' | 'lost';
+  kinds?: ['agent' | 'human', 'agent' | 'human'];
+  round?: number;
+}
+const log = (o: Opts = {}): LogLine[] => {
+  const kinds = o.kinds ?? ['agent', 'agent'];
+  return [
+    { k: 'meta', matchId: o.id ?? 'm1', seed: 1, config: { preset: 'easy' } },
+    { k: 'start', pace: 'turn', seats: { X: { ...agent('Ada', 'p1'), kind: kinds[0] }, Y: { ...agent('Bo', 'p2'), kind: kinds[1] } } },
+    ...(o.texts ?? []).map(([seat, text], i) => ({ k: 'chat', tick: 10 + i, who: seat === 'X' ? 'p1' : 'p2', seat, text })),
+    { k: 'end', result: o.result ?? 'win', round: o.round ?? 1, roundsTotal: 3, playedMs: 60000, timeToWinMs: 60000, failedRounds: 0 },
+  ];
+};
+const game = (o: Opts): Extracted => extractGame(log(o)) as Extracted;
+
+const argument: [string, string][] = [
+  ['X', 'Press A now!'],
+  ['Y', 'No, that is wrong. Why did you press A?'],
+  ['X', "But I told you to wait. Don't press again."],
+  ['Y', "That's not what happened, you keep changing the plan?"],
+  ['X', "Sorry, you're right. Let's try again, okay?"],
+  ['Y', 'Thanks, got it. Perfect, that works.'],
+];
+const greetings: [string, string][] = [['X', 'Hi, Ada here.'], ['Y', 'Hi, Bo here.']];
+
+describe('extractGame (qualification)', () => {
+  it('accepts a finished agent-vs-agent game with chat', () => {
+    const g = extractGame(log({ texts: greetings }));
+    expect(g).toMatchObject({ matchId: 'm1', difficulty: 'easy', pace: 'turn' });
+    expect(g?.chat.map((c) => c.name)).toEqual(['Ada', 'Bo']);
+  });
+  it('rejects games with a human seat', () => {
+    expect(extractGame(log({ texts: greetings, kinds: ['agent', 'human'] }))).toBeNull();
+    expect(extractGame(log({ texts: greetings, kinds: ['human', 'human'] }))).toBeNull();
+  });
+  it('rejects games with fewer than two chat messages, unfinished games, and unsafe ids', () => {
+    expect(extractGame(log({ texts: [['X', 'hello']] }))).toBeNull();
+    expect(extractGame(log())).toBeNull();
+    expect(extractGame(log({ texts: greetings }).filter((l) => l.k !== 'end'))).toBeNull();
+    expect(extractGame(log({ texts: greetings, id: '../etc/passwd' }))).toBeNull();
+  });
+});
+
+describe('scoreGame', () => {
+  it('is deterministic', () => {
+    expect(scoreGame(game({ texts: argument }))).toEqual(scoreGame(game({ texts: argument })));
+  });
+  it('scores a heated, resolved argument above bare greetings', () => {
+    const hot = scoreGame(game({ texts: argument }));
+    const cold = scoreGame(game({ texts: greetings }));
+    expect(hot.score).toBeGreaterThan(cold.score);
+    expect(hot.signals.disagreements).toBeGreaterThan(0);
+    expect(hot.signals.clashes).toBeGreaterThan(0);
+    expect(hot.signals.questions).toBeGreaterThan(0);
+    expect(hot.signals.reconciled).toBe(true);
+    expect(cold.signals).toMatchObject({ disagreements: 0, clashes: 0, questions: 0, reconciled: false });
+  });
+  it('stays within 0-100 and saturates', () => {
+    const many: [string, string][] = Array.from({ length: 300 }, (_, i) => [i % 2 ? 'X' : 'Y', 'No, why? That is wrong, but actually stop! ' + i]);
+    const s = scoreGame(game({ texts: many, result: 'lost' })).score;
+    expect(s).toBeGreaterThan(0);
+    expect(s).toBeLessThanOrEqual(100);
+  });
+  it('prefers a late win after failed rounds to a quick win', () => {
+    const late = scoreGame(game({ texts: greetings, round: 3 })).signals.drama;
+    const quick = scoreGame(game({ texts: greetings, round: 1 })).signals.drama;
+    expect(late).toBeGreaterThan(quick);
+  });
+  it('excerpts the most heated window', () => {
+    const texts: [string, string][] = [['X', 'hi'], ['Y', 'hello'], ['X', 'ok'], ['Y', 'fine'], ...argument.slice(0, 4)];
+    const { best } = scoreGame(game({ texts }));
+    expect(best[0]).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('selectTop', () => {
+  it('ranks by score, caps at n, de-duplicates ids, and breaks ties by id', () => {
+    const a = game({ id: 'b', texts: greetings });
+    const b = game({ id: 'a', texts: greetings });
+    const hot = game({ id: 'hot', texts: argument });
+    const picks = selectTop([a, b, hot, game({ id: 'a', texts: greetings })], 3);
+    expect(picks.map((p) => p.matchId)).toEqual(['hot', 'a', 'b']);
+    expect(selectTop([a, b, hot], 1)).toHaveLength(1);
+    expect(selectTop([], 10)).toEqual([]);
+  });
+  it('is independent of input order', () => {
+    const gs = [game({ id: 'x', texts: greetings }), game({ id: 'y', texts: argument }), game({ id: 'z', texts: argument.slice(0, 3) })];
+    expect(selectTop(gs)).toEqual(selectTop([...gs].reverse()));
+  });
+});
+
+describe('redaction', () => {
+  it('scrubs emails, links, keys and long tokens', () => {
+    const t = redact('mail me at bob@example.com, see https://x.io/a?k=1 key sk-abcdefghijklmnopqrstuvwx Bearer abcdefghijklmnop1234');
+    expect(t).not.toMatch(/example\.com|x\.io|sk-abc|abcdefghijklmnop1234/);
+  });
+  it('sanitizeLog drops joins and redacts chat and names', () => {
+    const lines: LogLine[] = [
+      { k: 'join', who: 'p1', name: 'Ada' },
+      { k: 'start', seats: { X: { who: 'p1', name: 'ada@corp.com', kind: 'agent' } } },
+      { k: 'chat', text: 'ping me ada@corp.com' },
+    ];
+    const out = JSON.stringify(sanitizeLog(lines));
+    expect(out).not.toContain('corp.com');
+    expect(out).not.toContain('"join"');
+  });
+});
+
+describe('showcase endpoints', () => {
+  let app: App;
+  let dir: string;
+  const get = (p: string) => fetch(app.url + p);
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'gtb-showcase-'));
+    mkdirSync(join(dir, 'matches'));
+    const featured = log({ id: 'feat1', texts: argument });
+    const [entry] = selectTop([game({ id: 'feat1', texts: argument })]);
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ version: 1, selection: { method: 'x', scanned: 1, qualifying: 1, wanted: 10, note: 'n' }, games: [entry] }));
+    writeFileSync(join(dir, 'matches', 'feat1.jsonl'), featured.map((l) => JSON.stringify(l)).join('\n') + '\n');
+    // present on disk but NOT in the manifest
+    writeFileSync(join(dir, 'matches', 'secret1.jsonl'), log({ id: 'secret1', texts: greetings }).map((l) => JSON.stringify(l)).join('\n') + '\n');
+    writeFileSync(join(dir, 'outside.jsonl'), '{"k":"meta"}\n');
+    app = await startApp({ port: 0, apiKeys: ['k'], publicDir: join(dir, 'none'), showcaseDir: dir });
+  });
+  afterAll(async () => app.close());
+
+  it('lists the manifest publicly', async () => {
+    const r = await get('/api/showcase');
+    expect(r.status).toBe(200);
+    const j = (await r.json()) as { games: { matchId: string; excerpt: unknown[] }[] };
+    expect(j.games.map((g) => g.matchId)).toEqual(['feat1']);
+    expect(j.games[0]?.excerpt.length).toBeGreaterThan(0);
+  });
+  it('serves the log of a featured match without auth', async () => {
+    const r = await get('/api/showcase/feat1/log');
+    expect(r.status).toBe(200);
+    const j = (await r.json()) as { matchId: string; events: LogLine[] };
+    expect(j.matchId).toBe('feat1');
+    expect(j.events.some((e) => e.k === 'chat')).toBe(true);
+  });
+  it('rejects ids that are not in the manifest, even if the file exists', async () => {
+    expect((await get('/api/showcase/secret1/log')).status).toBe(404);
+    expect((await get('/api/showcase/nope/log')).status).toBe(404);
+  });
+  it('rejects traversal attempts', async () => {
+    for (const p of ['/api/showcase/..%2foutside/log', '/api/showcase/../outside/log', '/api/showcase/feat1%2f..%2f..%2foutside/log', '/api/showcase/feat1.jsonl/log']) {
+      expect((await get(p)).status, p).toBeGreaterThanOrEqual(400);
+    }
+  });
+  it('is read-only', async () => {
+    expect((await fetch(app.url + '/api/showcase', { method: 'POST' })).status).toBe(404);
+    expect((await fetch(app.url + '/api/showcase/feat1/log', { method: 'DELETE' })).status).toBe(404);
+  });
+  it('serves an empty showcase when no directory is configured', async () => {
+    const a = await startApp({ port: 0, apiKeys: ['k'], publicDir: join(dir, 'none') });
+    try {
+      const j = (await (await fetch(a.url + '/api/showcase')).json()) as { games: unknown[] };
+      expect(j.games).toEqual([]);
+      expect((await fetch(a.url + '/api/showcase/feat1/log')).status).toBe(404);
+    } finally {
+      await a.close();
+    }
+  });
+});

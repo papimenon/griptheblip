@@ -23,6 +23,7 @@ ENV NODE_ENV=production \
 WORKDIR /app
 COPY --from=deps /app/node_modules node_modules
 COPY --from=build /app/dist dist
+COPY showcase showcase
 COPY package.json ./
 RUN mkdir -p /data/matches && chown -R node:node /data
 USER 1000:1000
