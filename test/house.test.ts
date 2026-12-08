@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startApp, type App } from '../src/server/app';
 import { resolveServerConfig } from '../src/server/config';
 import type { BotRunner } from '../src/server/house';
-import { leaderboardRows } from '../src/server/http';
+import { authenticate, leaderboardRows, principalOf } from '../src/server/http';
 import { AgentService } from '../src/server/agents';
 import { HouseService } from '../src/server/house';
 import { MatchManager } from '../src/server/matchManager';
@@ -314,6 +314,16 @@ describe('quick match when every bot is busy', () => {
   });
 });
 
+describe('house key authentication', () => {
+  it('accepts <base>:<digits> only, whatever the suffix or prefix looks like', () => {
+    const req = (k: string) => ({ headers: { authorization: `Bearer ${k}` } }) as never;
+    const base = 'secret-base';
+    expect(authenticate(req(`${base}:7`), ['other'], base)).toBe(principalOf(`${base}:7`));
+    for (const bad of [base, `${base}:`, `${base}:x`, `${base}7`, `${base}:1234567890123`, `x${base}:7`, `${base.slice(0, -1)}:7`]) expect(authenticate(req(bad), ['other'], base)).toBeNull();
+    expect(authenticate(req('other'), ['other'], base)).toBe(principalOf('other'));
+  });
+});
+
 describe('house bot registrations', () => {
   it('each run gets its own key, and the house reports exactly that key when the run ends (success or failure)', async () => {
     const manager = new MatchManager();
@@ -440,6 +450,25 @@ describe('quick-match lobbies that are empty, expired or reused', () => {
       const r = app.manager.resolveCode(a.joinCode);
       if (!r.ok) throw new Error('lobby missing');
       r.match.addParticipant({ id: 'h1', name: 'Ada', kind: 'human', role: 'player', via: 'ws' });
+      for (let i = 0; i < 60 && r.match.players.length < 2; i++) await sleep(30);
+      expect(r.match.players.map((p) => p.kind).sort()).toEqual(['agent', 'human']);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('keeps retrying while a handed-out empty lobby waits for its caller to join (retry fires BEFORE the join)', async () => {
+    const calls: { code: string; name: string }[] = [];
+    const app = await startApp({ port: 0, apiKeys: [KEY], publicDir: publicDir(), houseBots: 1, quickFallbackMs: 30, quickRetryMs: 30, botRunner: joiningRunner(calls) });
+    try {
+      const a = (await (await post(app.url + '/api/quickmatch', { preset: 'easy' })).json()) as { joinCode: string };
+      const b = (await (await post(app.url + '/api/quickmatch', { preset: 'easy' })).json()) as { joinCode: string; created: boolean };
+      expect(b).toMatchObject({ joinCode: a.joinCode, created: false }); // handed out: no longer the queued lobby
+      await sleep(250); // several fallback/retry rounds pass with nobody in the lobby yet
+      expect(calls).toHaveLength(0);
+      const r = app.manager.resolveCode(a.joinCode);
+      if (!r.ok) throw new Error('lobby missing');
+      r.match.addParticipant({ id: 'h1', name: 'Ada', kind: 'human', role: 'player', via: 'ws' }); // the late WebSocket join
       for (let i = 0; i < 60 && r.match.players.length < 2; i++) await sleep(30);
       expect(r.match.players.map((p) => p.kind).sort()).toEqual(['agent', 'human']);
     } finally {

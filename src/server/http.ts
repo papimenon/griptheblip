@@ -78,7 +78,11 @@ export function authenticate(req: IncomingMessage, keys: string[], runKeyBase?: 
   if (!given) return null;
   const g = digest(given);
   // Per-run house keys: `<base>:<run>`. Each run is its own principal, so the house can release exactly that run's registrations.
-  if (runKeyBase && given.length <= runKeyBase.length + 24 && given.startsWith(runKeyBase + ':') && timingSafeEqual(digest(given.slice(0, runKeyBase.length)), digest(runKeyBase))) return principalOf(given);
+  if (runKeyBase) {
+    // The secret part is compared in constant time (over digests, so length-safe); the delimiter and run id are not secret.
+    const secretOk = timingSafeEqual(digest(given.slice(0, runKeyBase.length)), digest(runKeyBase));
+    if (secretOk && given[runKeyBase.length] === ':' && /^\d{1,12}$/.test(given.slice(runKeyBase.length + 1))) return principalOf(given);
+  }
   for (const k of keys) {
     const d = digest(k);
     if (timingSafeEqual(g, d)) return principalOf(k);

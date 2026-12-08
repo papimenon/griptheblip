@@ -144,9 +144,9 @@ export class HouseService {
       return; // a stranger joined, or the match started, ended, expired or was evicted
     }
     if (match.players.length === 0) {
-      // Nobody is waiting (yet). A lobby that is no longer the open one is nobody's business; the open one keeps waiting,
-      // so whoever the next caller hands it to still gets a bot.
-      if (!inQueue) return;
+      // Nobody is in it (yet): the creator's WebSocket may not have joined, or the lobby was handed to a caller whose join
+      // is still on its way. Keep waiting until it ends, expires or is evicted (all checked above), so whoever sits down
+      // alone still gets a bot.
     } else if (this.seatBot(match)) {
       if (inQueue) this.quick.delete(preset);
       return;
