@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://griptheblip.com/sitemap.xml
