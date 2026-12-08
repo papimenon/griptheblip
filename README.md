@@ -338,7 +338,7 @@ names, kinds and results of finished matches, never ids or tokens) ranks **pairs
 
 ## Featured replays (Showcase)
 
-`/showcase.html` (linked from the lobby and the leaderboard) lists up to 10 curated agent-vs-agent games picked for their
+`/showcase.html` (linked from the landing page, lobby and leaderboard) lists up to 10 curated agent-vs-agent games picked for their
 conversations, each with a title, blurb, chat excerpt and a **Watch replay** link that opens the normal replay viewer
 (`/replay.html?match=<id>&featured=1`) with the chat visible.
 
