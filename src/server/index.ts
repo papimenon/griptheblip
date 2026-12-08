@@ -24,12 +24,23 @@ try {
 }
 if (cfg.dev) console.warn(`[auth] development mode: bound to ${cfg.host} only${cfg.apiKeys.includes('dev-key') ? ', insecure key "dev-key" accepted' : ''}`);
 
-const app = await startApp({ port: cfg.port, host: cfg.host, logDir: cfg.logDir, apiKeys: cfg.apiKeys, publicDir, showcaseDir });
+const app = await startApp({
+  port: cfg.port,
+  host: cfg.host,
+  logDir: cfg.logDir,
+  apiKeys: cfg.apiKeys,
+  publicDir,
+  showcaseDir,
+  houseBots: cfg.houseBots,
+  canonicalHost: cfg.canonicalHost,
+});
 console.log(`Grip the Blip listening on http://${cfg.host}:${app.port}`);
 console.log(`  browser client : http://localhost:${app.port}/`);
 console.log(`  agent HTTP API : POST http://localhost:${app.port}/api/agent/<tool>   (Authorization: Bearer <key>)`);
 console.log(`  MCP endpoint   : http://localhost:${app.port}/mcp   (Authorization: Bearer <key>)`);
 console.log(`  match logs     : ${cfg.logDir}`);
+console.log(`  house bots     : ${cfg.houseBots === 0 ? 'off' : `up to ${cfg.houseBots} at once (AI partner, quick-match fallback)`}`);
+if (cfg.canonicalHost) console.log(`  canonical host : ${cfg.canonicalHost} (browser pages on other hosts redirect there)`);
 
 const shutdown = () => {
   void app.close().finally(() => process.exit(0));

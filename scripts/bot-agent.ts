@@ -347,7 +347,9 @@ async function main(): Promise<void> {
   console.log(JSON.stringify(result));
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// Run main() only when this file itself is the entry point. The name check matters once the server bundles this
+// module for its house bots: inside dist/server.js, import.meta.url and argv[1] are both the bundle.
+if (process.argv[1] && /[\\/]bot-agent\.[cm]?[jt]s$/.test(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((e) => {
     console.error(e);
     process.exit(1);

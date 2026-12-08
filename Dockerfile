@@ -5,7 +5,8 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY tsconfig.json ./
-COPY scripts/build.mjs scripts/build.mjs
+# scripts/: build.mjs, and bot-agent.ts, which the server bundles for its house bots (AI partner)
+COPY scripts scripts
 COPY src src
 COPY public public
 RUN npm run build

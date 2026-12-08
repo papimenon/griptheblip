@@ -1,0 +1,120 @@
+import type { PresetName } from '../shared/config';
+import type { Match } from './match';
+import type { MatchManager } from './matchManager';
+
+/** What the house needs to put one bot in a seat. The default runs the exploring bot (scripts/bot-agent.ts). */
+export type BotRunner = (o: { baseUrl: string; apiKey: string; name: string; code: string; maxSeconds: number }) => Promise<unknown>;
+
+export interface HouseOptions {
+  /** bots allowed to play at the same time; 0 turns the AI partner and the quick-match fallback off */
+  maxBots: number;
+  /** where the bot reaches this server's agent API (loopback), resolved once the server listens */
+  baseUrl: () => string;
+  /** server-internal API key the bots authenticate with; never leaves the process */
+  apiKey: string;
+  /** how long a quick-match player waits for a stranger before the house seats a bot (ms, default 30 s) */
+  quickFallbackMs?: number;
+  /** display name the bots play under (default "House bot") */
+  botName?: string;
+  /** injectable for tests; default: the exploring bot over the agent HTTP API */
+  run?: BotRunner;
+  log?: (msg: string) => void;
+}
+
+/** A bot plays a whole match at most: 3 rounds of 3:00 plus countdowns, with margin. */
+const BOT_MAX_SECONDS = 660;
+
+/**
+ * The "house": AI partners for visitors who arrive alone, and the quick-match queue that pairs strangers.
+ *
+ * House bots are ordinary agents. They play through the public agent HTTP API (the same seven verbs, rate limits and
+ * views as any agent), authenticated with a key that exists only inside this process.
+ */
+export class HouseService {
+  private active = 0;
+  /** at most one open quick-match lobby per difficulty */
+  private readonly quick = new Map<PresetName, string>();
+  private readonly timers = new Set<ReturnType<typeof setTimeout>>();
+  private readonly fallbackMs: number;
+  private readonly name: string;
+  private closed = false;
+
+  constructor(
+    private readonly manager: MatchManager,
+    private readonly opts: HouseOptions,
+  ) {
+    this.fallbackMs = opts.quickFallbackMs ?? 30_000;
+    this.name = opts.botName ?? 'House bot';
+  }
+
+  get enabled(): boolean {
+    return this.opts.maxBots > 0;
+  }
+
+  /** whether a bot could take a seat right now */
+  get available(): boolean {
+    return !this.closed && this.active < this.opts.maxBots;
+  }
+
+  get activeBots(): number {
+    return this.active;
+  }
+
+  get quickFallbackSeconds(): number | null {
+    return this.enabled ? Math.round(this.fallbackMs / 1000) : null;
+  }
+
+  /** Put a house bot in the match's free seat. Returns false when every bot is busy. */
+  seatBot(match: Match): boolean {
+    if (!this.available) return false;
+    this.active += 1;
+    const run = this.opts.run ?? defaultRunner;
+    void Promise.resolve()
+      .then(() => run({ baseUrl: this.opts.baseUrl(), apiKey: this.opts.apiKey, name: this.name, code: match.joinCode, maxSeconds: BOT_MAX_SECONDS }))
+      .catch((e: unknown) => {
+        if (!this.closed) this.opts.log?.(`[house] bot in match ${match.id} stopped: ${e instanceof Error ? e.message : String(e)}`);
+      })
+      .finally(() => {
+        this.active -= 1;
+      });
+    return true;
+  }
+
+  /**
+   * Quick match: hand out the open lobby for this difficulty if there is one, otherwise create a new one with `create`.
+   * A new lobby that still has a free seat after the fallback delay gets a house bot (when one is free).
+   */
+  quickMatch(preset: PresetName, create: () => Match): { match: Match; created: boolean } {
+    const openId = this.quick.get(preset);
+    const open = openId ? this.manager.get(openId) : undefined;
+    if (open && open.status === 'lobby' && open.players.length < 2 && this.manager.resolveCode(open.joinCode).ok) {
+      this.quick.delete(preset); // the second stranger takes it; the next one starts a new lobby
+      return { match: open, created: false };
+    }
+    if (openId) this.quick.delete(preset);
+    const match = create();
+    this.quick.set(preset, match.id);
+    if (this.enabled) {
+      const t = setTimeout(() => {
+        this.timers.delete(t);
+        if (this.quick.get(preset) === match.id) this.quick.delete(preset);
+        if (match.status === 'lobby' && match.players.length === 1) this.seatBot(match);
+      }, this.fallbackMs);
+      t.unref?.();
+      this.timers.add(t);
+    }
+    return { match, created: true };
+  }
+
+  close(): void {
+    this.closed = true;
+    for (const t of this.timers) clearTimeout(t);
+    this.timers.clear();
+    this.quick.clear();
+  }
+}
+
+const defaultRunner: BotRunner = async (o) => {
+  const { runBot } = await import('../../scripts/bot-agent');
+  return runBot({ ...o, strategy: 'explore' });
+};

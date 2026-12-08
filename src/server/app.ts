@@ -1,6 +1,8 @@
+import { randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { AgentService } from './agents';
+import { HouseService, type BotRunner } from './house';
 import { createHttpServer } from './http';
 import { McpHttpHandler } from './mcp';
 import { MatchManager, type ManagerOptions } from './matchManager';
@@ -16,12 +18,21 @@ export interface AppOptions extends ManagerOptions {
   publicDir: string;
   /** directory holding the curated showcase (manifest.json + matches/); omit for an empty showcase */
   showcaseDir?: string | null;
+  /** house bots (AI partner, quick-match fallback) allowed at once; default 0 (off) */
+  houseBots?: number;
+  /** quick-match wait before a house bot takes the free seat (ms, default 30 s) */
+  quickFallbackMs?: number;
+  /** replaces the exploring bot (tests) */
+  botRunner?: BotRunner;
+  /** browser pages on other hosts redirect here */
+  canonicalHost?: string | null;
 }
 
 export interface App {
   server: Server;
   manager: MatchManager;
   agents: AgentService;
+  house: HouseService;
   port: number;
   url: string;
   close(): Promise<void>;
@@ -31,20 +42,47 @@ export async function startApp(opts: AppOptions): Promise<App> {
   const manager = new MatchManager(opts);
   const agents = new AgentService(manager, { maxPollsPerAgent: opts.maxPollsPerAgent, maxPollsGlobal: opts.maxPollsGlobal });
   const mcp = new McpHttpHandler(agents);
-  const server = createHttpServer({ manager, agents, mcp, apiKeys: opts.apiKeys, publicDir: opts.publicDir, logDir: opts.logDir, showcaseDir: opts.showcaseDir ?? null, createsPerMinute: opts.createsPerMinute });
+  // House bots authenticate with a key that exists only inside this process.
+  const houseKey = randomBytes(24).toString('hex');
+  let botBase = '';
+  const house = new HouseService(manager, {
+    maxBots: opts.houseBots ?? 0,
+    baseUrl: () => botBase,
+    apiKey: houseKey,
+    ...(opts.quickFallbackMs !== undefined ? { quickFallbackMs: opts.quickFallbackMs } : {}),
+    ...(opts.botRunner ? { run: opts.botRunner } : {}),
+    log: (m) => console.warn(m),
+  });
+  const server = createHttpServer({
+    manager,
+    agents,
+    mcp,
+    house,
+    apiKeys: [...opts.apiKeys, houseKey],
+    publicDir: opts.publicDir,
+    logDir: opts.logDir,
+    showcaseDir: opts.showcaseDir ?? null,
+    createsPerMinute: opts.createsPerMinute,
+    canonicalHost: opts.canonicalHost ?? null,
+  });
   const wss = attachWebSocket(server, manager);
   const sweeper = setInterval(() => manager.sweep(), 30_000);
   sweeper.unref();
   await new Promise<void>((resolve) => server.listen(opts.port ?? 0, opts.host ?? '127.0.0.1', resolve));
   const port = (server.address() as AddressInfo).port;
+  const host = opts.host ?? '127.0.0.1';
+  // the bots reach the server over loopback when it listens on every interface
+  botBase = `http://${host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host.includes(':') ? `[${host}]` : host}:${port}`;
   return {
     server,
     manager,
     agents,
+    house,
     port,
     url: `http://127.0.0.1:${port}`,
     async close() {
       clearInterval(sweeper);
+      house.close();
       manager.shutdown();
       await mcp.closeAll();
       for (const c of wss.clients) c.terminate();

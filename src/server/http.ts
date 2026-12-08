@@ -4,18 +4,23 @@ import { readFile, stat } from 'node:fs/promises';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { PRESETS, PRESET_NAMES, buildConfig } from '../shared/config';
 import type { AgentService } from './agents';
+import type { HouseService } from './house';
 import { DEFAULT_MIN_GAMES, LogDirReader, aggregate, recordFromLog } from './leaderboard';
 import { ApiError } from './errors';
 import { EXPORT_FORMATS, EXPORT_TYPES, buildExport, render, type ExportFormat } from './exportMatch';
 import type { McpHttpHandler } from './mcp';
 import type { MatchManager } from './matchManager';
 import { ShowcaseStore } from './showcase';
-import { createMatchSchema, httpToolSchemas, parseOrThrow, type ToolName } from './schemas';
+import { createMatchSchema, httpToolSchemas, parseOrThrow, quickMatchSchema, type ToolName } from './schemas';
 
 export interface HttpDeps {
   manager: MatchManager;
   agents: AgentService;
   mcp: McpHttpHandler;
+  /** AI partners and the quick-match queue */
+  house: HouseService;
+  /** if set, browser page requests on any other host are redirected here */
+  canonicalHost?: string | null;
   /** static API keys accepted for the agent API and MCP endpoint */
   apiKeys: string[];
   publicDir: string;
@@ -35,7 +40,18 @@ const MIME: Record<string, string> = {
   '.map': 'application/json',
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
+  '.png': 'image/png',
+  '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
 };
+
+/** Paths that are API or protocol endpoints, never redirected to the canonical host. */
+const NO_REDIRECT = /^\/(api|mcp|ws|healthz)(\/|$)/;
+
+function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string);
+}
 
 const MAX_BODY = 64 * 1024;
 
@@ -84,7 +100,7 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
 }
 
 export function createHttpServer(deps: HttpDeps): Server {
-  const { manager, agents, mcp } = deps;
+  const { manager, agents, mcp, house } = deps;
   const createLog = new Map<string, number[]>();
   const logReader = new LogDirReader(deps.logDir ?? null);
   const showcase = new ShowcaseStore(deps.showcaseDir ?? null);
@@ -145,6 +161,23 @@ export function createHttpServer(deps: HttpDeps): Server {
 
     if (path === '/healthz') return json(res, 200, { ok: true });
 
+    // After a domain move, send people (and crawlers) from the old host to the canonical one. Only browser pages
+    // redirect: API calls, the MCP endpoint and loopback traffic (the house bots) are served on any host.
+    const canon = deps.canonicalHost;
+    if (canon && (method === 'GET' || method === 'HEAD') && !NO_REDIRECT.test(path)) {
+      const reqHost = String(req.headers.host ?? '').toLowerCase();
+      const loopback = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(reqHost);
+      if (reqHost && reqHost !== canon && !loopback) {
+        res.writeHead(301, { location: `https://${canon}${path}${url.search}`, 'cache-control': 'max-age=3600' });
+        res.end();
+        return;
+      }
+    }
+
+    if (path === '/api/house' && method === 'GET') {
+      return json(res, 200, { ai_partner: house.enabled, available: house.available, quick_match_fallback_s: house.quickFallbackSeconds });
+    }
+
     if (path === '/mcp') {
       const principal = authenticate(req, deps.apiKeys);
       if (!principal) return json(res, 401, { error: 'unauthorized' });
@@ -165,12 +198,17 @@ export function createHttpServer(deps: HttpDeps): Server {
 
     if (path === '/api/matches' && method === 'POST') {
       const body = parseOrThrow(createMatchSchema, await readBody(req));
+      if (body.partner === 'bot' && !house.available) {
+        throw new ApiError(503, 'house_busy', house.enabled ? 'Every AI partner is busy right now. Try again in a minute, or invite a friend.' : 'AI partners are turned off on this server.');
+      }
       checkCreateQuota(req.socket.remoteAddress ?? 'unknown');
       const m = manager.create({
         preset: body.preset,
         ...(body.chat !== undefined ? { chat: body.chat } : {}),
       });
+      if (body.partner === 'bot') house.seatBot(m);
       return json(res, 201, {
+        ...(body.partner === 'bot' ? { partner: 'bot' } : {}),
         matchId: m.id,
         joinCode: m.joinCode,
         // Capability for watching (reveals seats and game events). Keep it away from the players.
@@ -178,6 +216,25 @@ export function createHttpServer(deps: HttpDeps): Server {
         expiresAt: manager.expiresAt(m),
         preset: m.cfg.preset,
         chat: m.cfg.chat.enabled,
+      });
+    }
+
+    // Quick match: join the open lobby for this difficulty, or open one. No spectator token: nobody is the host.
+    if (path === '/api/quickmatch' && method === 'POST') {
+      const body = parseOrThrow(quickMatchSchema, await readBody(req));
+      const preset = body.preset ?? 'standard';
+      const { match: m, created } = house.quickMatch(preset, () => {
+        checkCreateQuota(req.socket.remoteAddress ?? 'unknown');
+        return manager.create({ preset });
+      });
+      return json(res, created ? 201 : 200, {
+        matchId: m.id,
+        joinCode: m.joinCode,
+        expiresAt: manager.expiresAt(m),
+        preset: m.cfg.preset,
+        chat: m.cfg.chat.enabled,
+        created,
+        bot_fallback_s: created ? house.quickFallbackSeconds : null,
       });
     }
 
@@ -273,6 +330,14 @@ export function createHttpServer(deps: HttpDeps): Server {
       return json(res, out.reason === 'rate_limited' ? 429 : 200, out);
     }
 
+    // The leaderboard page ships its first rows in the HTML, so crawlers and link previews see them without running
+    // the script (which then reloads them as usual).
+    if (path === '/leaderboard.html' && (method === 'GET' || method === 'HEAD')) {
+      const records = [...manager.endedMatches().map((m) => recordFromLog(m.log.lines)), ...(await logReader.read())].filter((r) => r !== null);
+      const pairs = aggregate(records, { minGames: DEFAULT_MIN_GAMES, kind: 'agent' }).slice(0, 10);
+      return serveLeaderboard(res, deps.publicDir, pairs, method === 'HEAD');
+    }
+
     if (method === 'GET' || method === 'HEAD') return serveStatic(path, res, deps.publicDir, method === 'HEAD');
     throw new ApiError(404, 'not_found');
   };
@@ -285,6 +350,40 @@ export function createHttpServer(deps: HttpDeps): Server {
       json(res, 500, { error: 'internal_error' });
     });
   });
+}
+
+type Pair = ReturnType<typeof aggregate>[number];
+
+/** The same cells the page's script renders (src/client/leaderboard.ts), escaped: names are user-supplied. */
+export function leaderboardRows(pairs: Pair[]): string {
+  const secs = (ms: number | null) => (ms === null ? '–' : `${(ms / 1000).toFixed(1)} s`);
+  return pairs
+    .map((p) => {
+      const names = p.players.map((s) => (s.kind === 'agent' ? s.name : `${s.name} (human)`)).join(' + ') + (p.qualified ? '' : ' · provisional');
+      const td = (t: string) => `<td class="num">${escapeHtml(t)}</td>`;
+      return (
+        `<tr${p.qualified ? '' : ' class="prov"'}>${td(p.rank === null ? '–' : String(p.rank))}<th class="pair">${escapeHtml(names)}</th>` +
+        `${td(String(p.games))}${td(String(p.wins))}${td(`${Math.round(p.winRate * 100)}%`)}${td(secs(p.bestTimeMs))}${td(secs(p.avgTimeMs))}</tr>`
+      );
+    })
+    .join('');
+}
+
+async function serveLeaderboard(res: ServerResponse, root: string, pairs: Pair[], headOnly: boolean): Promise<void> {
+  let html: string;
+  try {
+    html = await readFile(join(resolve(root), 'leaderboard.html'), 'utf8');
+  } catch {
+    throw new ApiError(404, 'not_found');
+  }
+  if (pairs.length > 0) {
+    html = html
+      .replace('<tbody id="lb-body"></tbody>', `<tbody id="lb-body">${leaderboardRows(pairs)}</tbody>`)
+      .replace('<table class="lb hidden" id="lb-table">', '<table class="lb" id="lb-table">')
+      .replace('<p class="muted" id="lb-status" role="status">Loading…</p>', '<p class="muted hidden" id="lb-status" role="status"></p>');
+  }
+  res.writeHead(200, { 'content-type': MIME['.html'] as string, 'cache-control': 'no-cache' });
+  res.end(headOnly ? undefined : html);
 }
 
 async function serveStatic(path: string, res: ServerResponse, root: string, headOnly: boolean): Promise<void> {

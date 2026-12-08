@@ -6,6 +6,10 @@ export interface ServerConfig {
   apiKeys: string[];
   logDir: string;
   dev: boolean;
+  /** house bots (AI partners) allowed at once; 0 turns the AI partner and the quick-match fallback off */
+  houseBots: number;
+  /** if set, browser page requests on any other host are redirected here (for example play.griptheblip.com) */
+  canonicalHost: string | null;
 }
 
 export class ConfigError extends Error {}
@@ -33,5 +37,9 @@ export function resolveServerConfig(env: NodeJS.ProcessEnv, argv: string[] = [],
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new ConfigError(`invalid PORT: ${env.PORT}`);
   // Dev mode is localhost only, whatever HOST says.
   const host = dev ? '127.0.0.1' : (env.HOST ?? '0.0.0.0');
-  return { port, host, apiKeys, logDir: env.GTB_LOG_DIR ?? resolve(cwd, 'data/matches'), dev };
+  const houseBots = env.GTB_HOUSE_BOTS === undefined || env.GTB_HOUSE_BOTS === '' ? 4 : Number(env.GTB_HOUSE_BOTS);
+  if (!Number.isInteger(houseBots) || houseBots < 0 || houseBots > 50) throw new ConfigError(`invalid GTB_HOUSE_BOTS: ${env.GTB_HOUSE_BOTS} (an integer 0-50)`);
+  const canonicalHost = (env.GTB_CANONICAL_HOST ?? '').trim().toLowerCase() || null;
+  if (canonicalHost !== null && !/^[a-z0-9.-]+(:\d+)?$/.test(canonicalHost)) throw new ConfigError(`invalid GTB_CANONICAL_HOST: ${env.GTB_CANONICAL_HOST} (a host name such as play.example.com)`);
+  return { port, host, apiKeys, logDir: env.GTB_LOG_DIR ?? resolve(cwd, 'data/matches'), dev, houseBots, canonicalHost };
 }

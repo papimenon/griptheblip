@@ -13,6 +13,8 @@ if (target === 'server' || target === 'all') {
     format: 'esm',
     target: 'node20',
     packages: 'external',
+    // the server bundles scripts/bot-agent.ts for its house bots; the bot CLI's lazy LLM runner is never used there
+    external: ['./llm-player'],
     sourcemap: true,
   });
 }
