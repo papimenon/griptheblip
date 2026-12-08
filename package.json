@@ -16,7 +16,8 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
-    "bot": "tsx scripts/bot-agent.ts"
+    "bot": "tsx scripts/bot-agent.ts",
+    "showcase:select": "tsx scripts/showcase-select.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.16.0",

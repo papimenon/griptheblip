@@ -177,6 +177,18 @@ canvas { width: 100%; height: 100%; display: block; border-radius: 9px; }
 .lb tr.prov td, .lb tr.prov th { color: var(--muted); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
+/* showcase */
+.sc-list { list-style: none; margin: 0; padding: 0; width: 100%; max-width: 760px; display: grid; gap: 16px; }
+.sc-card { display: grid; gap: 10px; }
+.sc-card p { margin: 0; }
+.sc-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.sc-head h2 { margin: 0; font-size: 1.1rem; flex: 1 1 14em; overflow-wrap: anywhere; }
+.sc-rank { color: var(--blip); font-weight: 700; font-variant-numeric: tabular-nums; }
+.sc-score { color: var(--muted); font: 12px var(--mono); }
+.sc-chat { max-height: 220px; }
+.sc-card .btn { justify-self: start; padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px; color: var(--blip); text-decoration: none; font-weight: 600; }
+.sc-card .btn:hover, .sc-card .btn:focus-visible { border-color: var(--blip); }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }

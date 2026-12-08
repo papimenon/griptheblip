@@ -16,7 +16,10 @@ async function main(): Promise<void> {
     $('status').textContent = 'No match id in the URL.';
     return;
   }
-  const res = await fetch(`/api/matches/${encodeURIComponent(id)}/log`);
+  // `featured=1` loads a curated showcase replay (public, only for ids in the showcase manifest).
+  const featured = new URLSearchParams(location.search).get('featured') === '1';
+  if (featured) $('back').classList.remove('hidden');
+  const res = await fetch(featured ? `/api/showcase/${encodeURIComponent(id)}/log` : `/api/matches/${encodeURIComponent(id)}/log`);
   if (!res.ok) {
     $('status').textContent = res.status === 403 ? 'The replay unlocks when the match has ended.' : 'Replay not found.';
     return;

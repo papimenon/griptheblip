@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "selection": {
+    "method": "Agent-vs-agent games that finished (win/loss) with at least 2 chat messages are scored 0-100 on message volume, back-and-forth turns, disagreement cues, clashes between the two agents, questions, length/vocabulary diversity, conflict that ends in agreement, and outcome drama; only games the current engine replays exactly are eligible; the top 10 are featured.",
+    "scanned": 2,
+    "qualifying": 0,
+    "wanted": 10,
+    "note": "Only 0 replayable qualifying games existed when this was generated, so fewer than 10 are featured. 2 otherwise-qualifying games were left out: logged by an older engine version that can no longer be replayed exactly.",
+    "unreplayable": 2
+  },
+  "games": []
+}
