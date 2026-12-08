@@ -16,6 +16,10 @@ export interface HouseOptions {
   quickFallbackMs?: number;
   /** a bot still alone in an unstarted match after this long gives its seat up (ms, default 90 s) */
   lobbyTimeoutMs?: number;
+  /** called after every bot run ends, so the server can drop the registration that run created */
+  onBotDone?: () => void;
+  /** how often a quick-match lobby that is still waiting retries for a free bot (ms, default 2 s) */
+  quickRetryMs?: number;
   /** display name the bots play under (default "House bot") */
   botName?: string;
   /** injectable for tests; default: the exploring bot over the agent HTTP API */
@@ -80,6 +84,11 @@ export class HouseService {
       })
       .finally(() => {
         this.active -= 1;
+        try {
+          this.opts.onBotDone?.();
+        } catch {
+          /* cleanup is best effort */
+        }
       });
     // Nobody came (a visitor who asked for a partner and left): give the seat up so the bot is free for someone else.
     // The bot's next call then fails with not_in_match, which ends its run and releases the slot.
@@ -114,12 +123,26 @@ export class HouseService {
     const match = create();
     this.quick.set(preset, match.id);
     if (this.enabled) {
-      this.later(this.fallbackMs, () => {
-        if (this.quick.get(preset) === match.id) this.quick.delete(preset);
-        if (match.status === 'lobby' && match.players.length === 1) this.seatBot(match);
-      });
+      this.later(this.fallbackMs, () => this.fallback(preset, match));
     }
     return { match, created: true };
+  }
+
+  /**
+   * The quick-match fallback. The lobby stays open (and handed out to the next stranger) until a bot really takes the
+   * seat; when every bot is busy it retries, so a waiting player is not stranded.
+   */
+  private fallback(preset: PresetName, match: Match): void {
+    const stillOpen = match.status === 'lobby' && match.players.length === 1 && this.manager.resolveCode(match.joinCode).ok;
+    if (!stillOpen) {
+      if (this.quick.get(preset) === match.id && match.status !== 'lobby') this.quick.delete(preset);
+      return; // a stranger joined, or the match started, ended or expired
+    }
+    if (this.seatBot(match)) {
+      if (this.quick.get(preset) === match.id) this.quick.delete(preset);
+      return;
+    }
+    this.later(this.opts.quickRetryMs ?? 2000, () => this.fallback(preset, match));
   }
 
   close(): void {

@@ -1,3 +1,4 @@
+import { shareResult } from './share';
 import type {
   ChatEntryPlayer,
   ChatEntrySpectator,
@@ -534,14 +535,11 @@ function onEnded(r: MatchResult): void {
 let shareText = '';
 $('end-share').addEventListener('click', () => {
   const status = $('end-share-status');
-  if (typeof navigator.share === 'function') {
-    void navigator.share({ title: 'Grip the Blip', text: shareText, url: LANDING_URL }).catch(() => {});
-    return;
-  }
-  navigator.clipboard
-    .writeText(`${shareText} ${LANDING_URL}`)
-    .then(() => (status.textContent = 'Copied. Paste it anywhere.'))
-    .catch(() => (status.textContent = `${shareText} ${LANDING_URL}`));
+  const nav = navigator as Partial<Navigator>;
+  void shareResult(shareText, LANDING_URL, {
+    ...(typeof nav.share === 'function' ? { share: (d) => nav.share!(d) } : {}),
+    ...(nav.clipboard ? { clipboard: nav.clipboard } : {}),
+  }).then((msg) => (status.textContent = msg));
 });
 
 async function downloadExport(format: 'json' | 'md' | 'csv'): Promise<void> {

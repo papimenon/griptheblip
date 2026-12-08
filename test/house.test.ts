@@ -2,11 +2,15 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { shareResult } from '../src/client/share';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startApp, type App } from '../src/server/app';
 import { resolveServerConfig } from '../src/server/config';
 import type { BotRunner } from '../src/server/house';
 import { leaderboardRows } from '../src/server/http';
+import { AgentService } from '../src/server/agents';
+import { HouseService } from '../src/server/house';
+import { MatchManager } from '../src/server/matchManager';
 
 const KEY = 'test-key';
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -263,5 +267,136 @@ describe('house and host settings', () => {
     expect(resolveServerConfig({ GTB_API_KEYS: 'k' }).canonicalHost).toBeNull();
     expect(resolveServerConfig({ GTB_API_KEYS: 'k', GTB_CANONICAL_HOST: ' Play.GripTheBlip.com ' }).canonicalHost).toBe('play.griptheblip.com');
     expect(() => resolveServerConfig({ GTB_API_KEYS: 'k', GTB_CANONICAL_HOST: 'https://x.com/' })).toThrow(/GTB_CANONICAL_HOST/);
+  });
+});
+
+describe('quick match when every bot is busy', () => {
+  it('keeps the waiting lobby, hands it to the next stranger, and seats a bot once capacity returns', async () => {
+    let release: () => void = () => {};
+    const hold = new Promise<void>((r) => (release = r));
+    const calls: { code: string; name: string }[] = [];
+    const joiner = joiningRunner(calls);
+    // first bot occupies the only slot until released; later bots join normally
+    const runner: BotRunner = (o) => (calls.length === 0 ? (calls.push({ code: o.code, name: o.name }), hold) : joiner(o));
+    const app = await startApp({ port: 0, apiKeys: [KEY], publicDir: publicDir(), houseBots: 1, quickFallbackMs: 50, quickRetryMs: 50, botRunner: runner });
+    try {
+      await post(app.url + '/api/matches', { partner: 'bot' }); // takes the only bot
+      const a = (await (await post(app.url + '/api/quickmatch', { preset: 'easy' })).json()) as { joinCode: string };
+      const r = app.manager.resolveCode(a.joinCode);
+      if (!r.ok) throw new Error('lobby missing');
+      const m = r.match; // a lobby with one waiting human
+      m.addParticipant({ id: 'h1', name: 'Ada', kind: 'human', role: 'player', via: 'ws' });
+      await sleep(250); // fallback fired while busy: nothing seated, lobby still the open one
+      expect(calls).toHaveLength(1);
+      expect(m.players).toHaveLength(1);
+      release();
+      for (let i = 0; i < 60 && m.players.length < 2; i++) await sleep(50);
+      expect(m.players.map((p) => p.kind).sort()).toEqual(['agent', 'human']);
+      expect(calls.map((c) => c.code)).toContain(a.joinCode);
+    } finally {
+      release();
+      await app.close();
+    }
+  });
+
+  it('still gives the same lobby to a stranger while the bots are busy', async () => {
+    const hold = new Promise<void>(() => {});
+    const app = await startApp({ port: 0, apiKeys: [KEY], publicDir: publicDir(), houseBots: 1, quickFallbackMs: 30, quickRetryMs: 30, botRunner: () => hold });
+    try {
+      await post(app.url + '/api/matches', { partner: 'bot' });
+      const a = (await (await post(app.url + '/api/quickmatch', { preset: 'easy' })).json()) as { joinCode: string };
+      await sleep(150);
+      const b = (await (await post(app.url + '/api/quickmatch', { preset: 'easy' })).json()) as { joinCode: string; created: boolean };
+      expect(b).toMatchObject({ joinCode: a.joinCode, created: false });
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe('house bot registrations', () => {
+  it('the house reports every finished run (success or failure) so its registration can be released', async () => {
+    const manager = new MatchManager();
+    let done = 0;
+    let n = 0;
+    const house = new HouseService(manager, {
+      maxBots: 2,
+      baseUrl: () => '',
+      apiKey: 'x',
+      onBotDone: () => void (done += 1),
+      run: async () => {
+        if (n++ === 1) throw new Error('boom');
+      },
+      log: () => {},
+    });
+    expect(house.seatBot(manager.create({}))).toBe(true);
+    expect(house.seatBot(manager.create({}))).toBe(true);
+    await sleep(30);
+    expect(done).toBe(2);
+    expect(house.activeBots).toBe(0);
+    house.close();
+    manager.shutdown();
+  });
+
+  it('releaseIdle drops registrations with no live match, keeps live and young ones, and ignores other principals', () => {
+    const manager = new MatchManager();
+    const agents = new AgentService(manager);
+    const idle = agents.register('idle', 'p').agent_id;
+    const seated = agents.register('seated', 'p').agent_id;
+    const finished = agents.register('finished', 'p').agent_id;
+    const other = agents.register('other', 'q').agent_id;
+    const live = manager.create({});
+    const over = manager.create({});
+    agents.joinMatch(seated, 'p', live.joinCode);
+    agents.joinMatch(finished, 'p', over.joinCode);
+    over.status = 'ended';
+    expect(agents.releaseIdle('p', 60_000)).toBe(0); // all too young
+    expect(agents.releaseIdle('p', 0)).toBe(2); // idle + finished
+    expect(agents.registrations).toBe(2);
+    expect(() => agents.observe(idle, 'p', live.id)).toThrow();
+    expect(() => agents.observe(seated, 'p', live.id)).not.toThrow();
+    expect(() => agents.observe(other, 'q', live.id)).toThrow(); // other principal still registered (not in match, so not_in_match)
+    manager.shutdown();
+  });
+});
+
+describe('leaderboard page with awkward player names', () => {
+  it('renders $-sequences in names literally instead of splicing page fragments', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gtb-lbn-'));
+    const names = ["Ann$&", "$`Zed$'"];
+    const seats = { X: { who: 'p1', name: names[0], kind: 'agent' }, Y: { who: 'p2', name: names[1], kind: 'agent' } };
+    for (let i = 0; i < 3; i++) {
+      const lines = [{ k: 'meta', matchId: `m${i}`, config: { preset: 'standard' } }, { k: 'start', seats }, { k: 'end', result: 'win', timeToWinMs: 4000 }];
+      writeFileSync(join(dir, `m${i}.jsonl`), lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+    }
+    const app = await startApp({ port: 0, apiKeys: [KEY], publicDir: publicDir(), logDir: dir });
+    try {
+      const html = await (await fetch(app.url + '/leaderboard.html')).text();
+      expect(html).toContain(escapeForHtml(`${names[1]} + ${names[0]}`)); // pairs list sorted by name
+      expect(html).not.toContain('Loading…'); // the status paragraph was swapped exactly once
+      expect(html.match(/<tbody id="lb-body">/g)).toHaveLength(1);
+      expect(html.match(/<table/g)).toHaveLength(1);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+const escapeForHtml = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+describe('shareResult with missing or failing browser APIs', () => {
+  const T = 'we won';
+  const U = 'https://x.example/';
+  it('falls back to the text when there is no clipboard and no share', async () => {
+    expect(await shareResult(T, U, {})).toBe(`${T} ${U}`);
+  });
+  it('shows the text when the clipboard throws synchronously or rejects', async () => {
+    expect(await shareResult(T, U, { clipboard: { writeText: () => { throw new Error('denied'); } } })).toBe(`${T} ${U}`);
+    expect(await shareResult(T, U, { clipboard: { writeText: () => Promise.reject(new Error('denied')) } })).toBe(`${T} ${U}`);
+  });
+  it('copies when it can, and uses the share sheet (even a refusing one) when present', async () => {
+    expect(await shareResult(T, U, { clipboard: { writeText: async () => {} } })).toMatch(/^Copied/);
+    expect(await shareResult(T, U, { share: () => { throw new Error('nope'); } })).toBe('');
+    expect(await shareResult(T, U, { share: () => Promise.reject(new Error('abort')) })).toBe('');
   });
 });

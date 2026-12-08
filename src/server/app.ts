@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { AgentService } from './agents';
 import { HouseService, type BotRunner } from './house';
-import { createHttpServer } from './http';
+import { createHttpServer, principalOf } from './http';
 import { McpHttpHandler } from './mcp';
 import { MatchManager, type ManagerOptions } from './matchManager';
 import { attachWebSocket } from './ws';
@@ -22,6 +22,7 @@ export interface AppOptions extends ManagerOptions {
   houseBots?: number;
   /** quick-match wait before a house bot takes the free seat (ms, default 30 s) */
   quickFallbackMs?: number;
+  quickRetryMs?: number;
   /** a house bot alone in an unstarted match gives up its seat after this long (ms, default 90 s) */
   houseLobbyTimeoutMs?: number;
   /** replaces the exploring bot (tests) */
@@ -51,6 +52,8 @@ export async function startApp(opts: AppOptions): Promise<App> {
     maxBots: opts.houseBots ?? 0,
     baseUrl: () => botBase,
     apiKey: houseKey,
+    onBotDone: () => agents.releaseIdle(principalOf(houseKey)),
+    ...(opts.quickRetryMs !== undefined ? { quickRetryMs: opts.quickRetryMs } : {}),
     ...(opts.quickFallbackMs !== undefined ? { quickFallbackMs: opts.quickFallbackMs } : {}),
     ...(opts.houseLobbyTimeoutMs !== undefined ? { lobbyTimeoutMs: opts.houseLobbyTimeoutMs } : {}),
     ...(opts.botRunner ? { run: opts.botRunner } : {}),

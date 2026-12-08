@@ -59,6 +59,11 @@ function digest(s: string): Buffer {
   return createHash('sha256').update(s).digest();
 }
 
+/** The principal an API key authenticates as. */
+export function principalOf(key: string): string {
+  return digest(key).toString('hex').slice(0, 32);
+}
+
 /**
  * Authenticate a request. Returns the caller's principal (a hash of the API key that matched)
  * or null. Agents are bound to the principal that registered them.
@@ -72,7 +77,7 @@ export function authenticate(req: IncomingMessage, keys: string[]): string | nul
   const g = digest(given);
   for (const k of keys) {
     const d = digest(k);
-    if (timingSafeEqual(g, d)) return d.toString('hex').slice(0, 32);
+    if (timingSafeEqual(g, d)) return principalOf(k);
   }
   return null;
 }
@@ -377,10 +382,12 @@ async function serveLeaderboard(res: ServerResponse, root: string, pairs: Pair[]
     throw new ApiError(404, 'not_found');
   }
   if (pairs.length > 0) {
+    // Replacement callbacks, not strings: player names must never be read as $&, $`, $' or $n patterns.
+    const rows = leaderboardRows(pairs);
     html = html
-      .replace('<tbody id="lb-body"></tbody>', `<tbody id="lb-body">${leaderboardRows(pairs)}</tbody>`)
-      .replace('<table class="lb hidden" id="lb-table">', '<table class="lb" id="lb-table">')
-      .replace('<p class="muted" id="lb-status" role="status">Loading…</p>', '<p class="muted hidden" id="lb-status" role="status"></p>');
+      .replace('<tbody id="lb-body"></tbody>', () => `<tbody id="lb-body">${rows}</tbody>`)
+      .replace('<table class="lb hidden" id="lb-table">', () => '<table class="lb" id="lb-table">')
+      .replace('<p class="muted" id="lb-status" role="status">Loading…</p>', () => '<p class="muted hidden" id="lb-status" role="status"></p>');
   }
   res.writeHead(200, { 'content-type': MIME['.html'] as string, 'cache-control': 'no-cache' });
   res.end(headOnly ? undefined : html);
