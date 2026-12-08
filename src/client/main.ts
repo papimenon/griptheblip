@@ -39,6 +39,8 @@ let lastView: PlayerView | SpectatorView | null = null;
 let sawPlaying = false;
 let joinCode = '';
 let ended = false;
+/** kept after the end screen clears the stored session so the export can still authenticate */
+let me: { matchId: string; playerId: string } | null = null;
 
 const store = {
   get(): { matchId: string; playerId: string } | null {
@@ -153,6 +155,7 @@ function handle(m: ServerMsg): void {
       role = m.role;
       chatOn = m.chat;
       store.set({ matchId: m.matchId, playerId: m.playerId });
+      me = { matchId: m.matchId, playerId: m.playerId };
       setupGameScreen(m.message);
       $('wait-code').textContent = joinCode || '----';
       show(role === 'player' ? 'waiting' : 'game');
@@ -387,8 +390,35 @@ function onEnded(r: MatchResult): void {
   ($('end-replay') as HTMLAnchorElement).href = r.replay;
   ($('end-log') as HTMLAnchorElement).href = r.log;
   store.set(null);
+  $('end-export-error').textContent = '';
   setTimeout(() => show('end'), r.result === 'win' ? 1400 : r.result === 'lost' ? 1200 : 0);
 }
+
+async function downloadExport(format: 'json' | 'md' | 'csv'): Promise<void> {
+  const err = $('end-export-error');
+  err.textContent = '';
+  if (!me) {
+    err.textContent = 'Download unavailable: no session.';
+    return;
+  }
+  try {
+    const res = await fetch(`/api/matches/${encodeURIComponent(me.matchId)}/export?format=${format}`, { headers: { 'x-player-id': me.playerId } });
+    if (!res.ok) throw new Error(String(res.status));
+    const cd = res.headers.get('content-disposition') ?? '';
+    const name = /filename="([^"]+)"/.exec(cd)?.[1] ?? `gtb-${me.matchId}.${format}`;
+    const url = URL.createObjectURL(await res.blob());
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  } catch {
+    err.textContent = 'Could not download. Try again.';
+  }
+}
+for (const f of ['json', 'md', 'csv'] as const) $(`end-dl-${f}`).addEventListener('click', () => void downloadExport(f));
 
 // ---- render loop ------------------------------------------------------------------------
 const canvas = $('arena') as HTMLCanvasElement;

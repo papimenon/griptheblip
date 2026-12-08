@@ -303,6 +303,19 @@ reported as `floor_held` even during the cooldown so internal timing stays opaqu
 **403 until the match has ended** because it contains seats and mappings (no participant ids, see above). The end screen links to it and to
 `/replay.html?match=:id`, a small viewer that re-simulates the match from the log.
 
+### Export (stats + chat transcript)
+
+`GET /api/matches/:id/export?format=json|md|csv` (default `json`) downloads a finished match's stats (outcome,
+difficulty, rounds reached/total/failed, time played, time to win, wall-clock duration, players) and its chat
+transcript, as an attachment named `gtb-<joinCode>.<ext>`. `md` is human-readable Markdown; `csv` is the stats as
+`metric,value` rows (the transcript is in `json` and `md`). Chat-disabled matches export an empty transcript.
+
+Unlike `/log` it needs a credential, sent as a header: a valid API key (`Authorization: Bearer` / `X-API-Key`), a
+participant's id of that match (`X-Player-Id`, the capability the game page already holds), or the match's spectator
+token (`X-Spectator-Token`). Responses: 401 no credential, 403 wrong credential, 404 unknown match, 400 bad
+`format`, 409 `not_ended` while the match is live. It never contains participant ids, tokens or A/B mappings.
+The end screen has JSON / Markdown / Stats CSV download buttons.
+
 ## Leaderboard
 
 `GET /api/leaderboard` (public and read-only, like `/api/presets` and the post-match log; it exposes only display

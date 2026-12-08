@@ -6,6 +6,7 @@ import { PRESETS, PRESET_NAMES, buildConfig } from '../shared/config';
 import type { AgentService } from './agents';
 import { DEFAULT_MIN_GAMES, LogDirReader, aggregate, recordFromLog } from './leaderboard';
 import { ApiError } from './errors';
+import { EXPORT_FORMATS, EXPORT_TYPES, buildExport, render, type ExportFormat } from './exportMatch';
 import type { McpHttpHandler } from './mcp';
 import type { MatchManager } from './matchManager';
 import { createMatchSchema, httpToolSchemas, parseOrThrow, type ToolName } from './schemas';
@@ -209,6 +210,34 @@ export function createHttpServer(deps: HttpDeps): Server {
         return;
       }
       return json(res, 200, { matchId: m.id, events: m.log.lines });
+    }
+
+    // Stats + chat transcript of a finished match, as a download. Unlike /log this needs a credential:
+    // a valid API key, a participant's id (X-Player-Id) or the match's spectator token (X-Spectator-Token).
+    const exportMatch = /^\/api\/matches\/([\w-]+)\/export$/.exec(path);
+    if (exportMatch && method === 'GET') {
+      const m = manager.get(exportMatch[1] as string);
+      if (!m) throw new ApiError(404, 'not_found');
+      const format = (url.searchParams.get('format') ?? 'json') as ExportFormat;
+      if (!EXPORT_FORMATS.includes(format)) throw new ApiError(400, 'invalid_request', 'format must be one of ' + EXPORT_FORMATS.join(', '));
+      const pid = req.headers['x-player-id'];
+      const tok = req.headers['x-spectator-token'];
+      const hasCred = authenticate(req, deps.apiKeys) !== null;
+      const isParticipant = typeof pid === 'string' && m.participants.has(pid);
+      const isSpectator = typeof tok === 'string' && tok.length > 0 && digest(tok).equals(digest(m.spectatorToken));
+      if (!hasCred && !isParticipant && !isSpectator) {
+        const gave = req.headers['authorization'] || req.headers['x-api-key'] || pid || tok;
+        throw new ApiError(gave ? 403 : 401, gave ? 'forbidden' : 'unauthorized');
+      }
+      if (m.status !== 'ended') throw new ApiError(409, 'not_ended', 'The export is available when the match has ended.');
+      const t = EXPORT_TYPES[format];
+      res.writeHead(200, {
+        'content-type': t.mime,
+        'content-disposition': `attachment; filename="gtb-${m.joinCode}.${t.ext}"`,
+        'cache-control': 'no-store',
+      });
+      res.end(render(buildExport(m), format));
+      return;
     }
 
     const agentCall = /^\/api\/agent\/(\w+)$/.exec(path);
