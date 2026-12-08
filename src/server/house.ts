@@ -16,8 +16,8 @@ export interface HouseOptions {
   quickFallbackMs?: number;
   /** a bot still alone in an unstarted match after this long gives its seat up (ms, default 90 s) */
   lobbyTimeoutMs?: number;
-  /** called after every bot run ends, so the server can drop the registration that run created */
-  onBotDone?: () => void;
+  /** called after every bot run ends with that run's own key, so the server can drop exactly the registrations that run made */
+  onBotDone?: (runKey: string) => void;
   /** how often a quick-match lobby that is still waiting retries for a free bot (ms, default 2 s) */
   quickRetryMs?: number;
   /** display name the bots play under (default "House bot") */
@@ -38,6 +38,7 @@ const BOT_MAX_SECONDS = 660;
  */
 export class HouseService {
   private active = 0;
+  private runs = 0;
   /** at most one open quick-match lobby per difficulty */
   private readonly quick = new Map<PresetName, string>();
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
@@ -76,16 +77,17 @@ export class HouseService {
   seatBot(match: Match): boolean {
     if (!this.available) return false;
     this.active += 1;
+    const runKey = `${this.opts.apiKey}:${++this.runs}`; // every run is its own principal
     const run = this.opts.run ?? defaultRunner;
     void Promise.resolve()
-      .then(() => run({ baseUrl: this.opts.baseUrl(), apiKey: this.opts.apiKey, name: this.name, code: match.joinCode, maxSeconds: BOT_MAX_SECONDS }))
+      .then(() => run({ baseUrl: this.opts.baseUrl(), apiKey: runKey, name: this.name, code: match.joinCode, maxSeconds: BOT_MAX_SECONDS }))
       .catch((e: unknown) => {
         if (!this.closed) this.opts.log?.(`[house] bot in match ${match.id} stopped: ${e instanceof Error ? e.message : String(e)}`);
       })
       .finally(() => {
         this.active -= 1;
         try {
-          this.opts.onBotDone?.();
+          this.opts.onBotDone?.(runKey);
         } catch {
           /* cleanup is best effort */
         }
@@ -133,13 +135,20 @@ export class HouseService {
    * seat; when every bot is busy it retries, so a waiting player is not stranded.
    */
   private fallback(preset: PresetName, match: Match): void {
-    const stillOpen = match.status === 'lobby' && match.players.length === 1 && this.manager.resolveCode(match.joinCode).ok;
-    if (!stillOpen) {
-      if (this.quick.get(preset) === match.id && match.status !== 'lobby') this.quick.delete(preset);
-      return; // a stranger joined, or the match started, ended or expired
+    const inQueue = this.quick.get(preset) === match.id;
+    // Still the very same live match: registered with the manager, and its code resolves to it (not to a later reuse).
+    const live = this.manager.get(match.id) === match && match.status === 'lobby';
+    const r = live ? this.manager.resolveCode(match.joinCode) : null;
+    if (!live || !r || !r.ok || r.match !== match || match.players.length > 1) {
+      if (inQueue) this.quick.delete(preset);
+      return; // a stranger joined, or the match started, ended, expired or was evicted
     }
-    if (this.seatBot(match)) {
-      if (this.quick.get(preset) === match.id) this.quick.delete(preset);
+    if (match.players.length === 0) {
+      // Nobody is waiting (yet). A lobby that is no longer the open one is nobody's business; the open one keeps waiting,
+      // so whoever the next caller hands it to still gets a bot.
+      if (!inQueue) return;
+    } else if (this.seatBot(match)) {
+      if (inQueue) this.quick.delete(preset);
       return;
     }
     this.later(this.opts.quickRetryMs ?? 2000, () => this.fallback(preset, match));

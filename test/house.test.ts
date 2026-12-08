@@ -315,16 +315,18 @@ describe('quick match when every bot is busy', () => {
 });
 
 describe('house bot registrations', () => {
-  it('the house reports every finished run (success or failure) so its registration can be released', async () => {
+  it('each run gets its own key, and the house reports exactly that key when the run ends (success or failure)', async () => {
     const manager = new MatchManager();
-    let done = 0;
+    const started: string[] = [];
+    const done: string[] = [];
     let n = 0;
     const house = new HouseService(manager, {
       maxBots: 2,
       baseUrl: () => '',
-      apiKey: 'x',
-      onBotDone: () => void (done += 1),
-      run: async () => {
+      apiKey: 'base',
+      onBotDone: (k) => void done.push(k),
+      run: async (o) => {
+        started.push(o.apiKey);
         if (n++ === 1) throw new Error('boom');
       },
       log: () => {},
@@ -332,31 +334,150 @@ describe('house bot registrations', () => {
     expect(house.seatBot(manager.create({}))).toBe(true);
     expect(house.seatBot(manager.create({}))).toBe(true);
     await sleep(30);
-    expect(done).toBe(2);
+    expect(new Set(started).size).toBe(2);
+    expect(started.every((k) => k.startsWith('base:'))).toBe(true);
+    expect(done.sort()).toEqual([...started].sort());
     expect(house.activeBots).toBe(0);
     house.close();
     manager.shutdown();
   });
 
-  it('releaseIdle drops registrations with no live match, keeps live and young ones, and ignores other principals', () => {
+  it('releasePrincipal drops only that principal\'s registrations', () => {
     const manager = new MatchManager();
     const agents = new AgentService(manager);
-    const idle = agents.register('idle', 'p').agent_id;
-    const seated = agents.register('seated', 'p').agent_id;
-    const finished = agents.register('finished', 'p').agent_id;
-    const other = agents.register('other', 'q').agent_id;
-    const live = manager.create({});
-    const over = manager.create({});
-    agents.joinMatch(seated, 'p', live.joinCode);
-    agents.joinMatch(finished, 'p', over.joinCode);
-    over.status = 'ended';
-    expect(agents.releaseIdle('p', 60_000)).toBe(0); // all too young
-    expect(agents.releaseIdle('p', 0)).toBe(2); // idle + finished
-    expect(agents.registrations).toBe(2);
-    expect(() => agents.observe(idle, 'p', live.id)).toThrow();
-    expect(() => agents.observe(seated, 'p', live.id)).not.toThrow();
-    expect(() => agents.observe(other, 'q', live.id)).toThrow(); // other principal still registered (not in match, so not_in_match)
+    const a1 = agents.register('a', 'p1').agent_id;
+    const a2 = agents.register('b', 'p1').agent_id;
+    const b1 = agents.register('c', 'p2').agent_id;
+    const m = manager.create({});
+    expect(agents.releasePrincipal('p1')).toBe(2);
+    expect(agents.registrations).toBe(1);
+    expect(() => agents.joinMatch(a1, 'p1', m.joinCode)).toThrow();
+    expect(() => agents.joinMatch(a2, 'p1', m.joinCode)).toThrow();
+    expect(() => agents.joinMatch(b1, 'p2', m.joinCode)).not.toThrow();
     manager.shutdown();
+  });
+
+  it('a run that finishes does not delete an overlapping run\'s registration before it joins', async () => {
+    let finishFast: () => void = () => {};
+    const gate = new Promise<void>((r) => (finishFast = r));
+    let slowRegistered: () => void = () => {};
+    const registered = new Promise<void>((r) => (slowRegistered = r));
+    let slowJoin: () => void = () => {};
+    const mayJoin = new Promise<void>((r) => (slowJoin = r));
+    let slowResult = '';
+    let n = 0;
+    const runner: BotRunner = async (o) => {
+      const call = async (tool: string, body: object) => {
+        const r = await fetch(`${o.baseUrl}/api/agent/${tool}`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${o.apiKey}` }, body: JSON.stringify(body) });
+        return { status: r.status, body: (await r.json()) as Record<string, string> };
+      };
+      const { body } = await call('register_agent', { display_name: o.name });
+      if (n++ === 0) {
+        // the slow run: registered but not yet joined while the fast run finishes
+        slowRegistered();
+        await mayJoin;
+        slowResult = String((await call('join_match', { join_code: o.code, agent_id: body.agent_id })).status);
+      } else {
+        await gate; // the fast run just ends without joining
+      }
+    };
+    const app = await startApp({ port: 0, apiKeys: [KEY], publicDir: publicDir(), houseBots: 2, botRunner: runner });
+    try {
+      const m1 = (await (await post(app.url + '/api/matches', { partner: 'bot' })).json()) as { matchId: string };
+      await registered;
+      await post(app.url + '/api/matches', { partner: 'bot' });
+      for (let i = 0; i < 50 && app.agents.registrations < 2; i++) await sleep(20);
+      finishFast();
+      await sleep(100); // the fast run is over and was released
+      expect(app.agents.registrations).toBe(1);
+      slowJoin();
+      for (let i = 0; i < 50 && !slowResult; i++) await sleep(20);
+      expect(slowResult).toBe('200');
+      expect(app.manager.get(m1.matchId)!.players).toHaveLength(1);
+    } finally {
+      finishFast();
+      slowJoin();
+      await app.close();
+    }
+  });
+
+  it('a lone bot that gives its seat up has its registration released too', async () => {
+    const runner: BotRunner = async (o) => {
+      const call = async (tool: string, body: object) => {
+        const r = await fetch(`${o.baseUrl}/api/agent/${tool}`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${o.apiKey}` }, body: JSON.stringify(body) });
+        const j = (await r.json()) as Record<string, string>;
+        if (!r.ok) throw new Error(j.error);
+        return j;
+      };
+      const { agent_id } = await call('register_agent', { display_name: o.name });
+      const { match_id } = await call('join_match', { join_code: o.code, agent_id });
+      for (;;) await call('wait_for_update', { match_id, agent_id, timeout_s: 0.2 });
+    };
+    const app = await startApp({ port: 0, apiKeys: [KEY], publicDir: publicDir(), houseBots: 1, houseLobbyTimeoutMs: 200, botRunner: runner });
+    try {
+      await post(app.url + '/api/matches', { partner: 'bot' });
+      for (let i = 0; i < 50 && app.agents.registrations < 1; i++) await sleep(20);
+      expect(app.agents.registrations).toBe(1);
+      for (let i = 0; i < 100 && (app.agents.registrations > 0 || !app.house.available); i++) await sleep(30);
+      expect(app.agents.registrations).toBe(0);
+      expect(app.house.available).toBe(true);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe('quick-match lobbies that are empty, expired or reused', () => {
+  it('an empty lobby keeps waiting: whoever is handed it later still gets a bot', async () => {
+    const calls: { code: string; name: string }[] = [];
+    const app = await startApp({ port: 0, apiKeys: [KEY], publicDir: publicDir(), houseBots: 1, quickFallbackMs: 40, quickRetryMs: 40, botRunner: joiningRunner(calls) });
+    try {
+      const a = (await (await post(app.url + '/api/quickmatch', { preset: 'easy' })).json()) as { joinCode: string };
+      await sleep(200); // fallback fired with nobody in the lobby
+      expect(calls).toHaveLength(0);
+      const b = (await (await post(app.url + '/api/quickmatch', { preset: 'easy' })).json()) as { joinCode: string; created: boolean };
+      expect(b).toMatchObject({ joinCode: a.joinCode, created: false });
+      const r = app.manager.resolveCode(a.joinCode);
+      if (!r.ok) throw new Error('lobby missing');
+      r.match.addParticipant({ id: 'h1', name: 'Ada', kind: 'human', role: 'player', via: 'ws' });
+      for (let i = 0; i < 60 && r.match.players.length < 2; i++) await sleep(30);
+      expect(r.match.players.map((p) => p.kind).sort()).toEqual(['agent', 'human']);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('a pending retry never seats a bot in a different match that reuses the code', async () => {
+    const manager = new MatchManager();
+    const seated: string[] = [];
+    const house = new HouseService(manager, { maxBots: 1, baseUrl: () => '', apiKey: 'k', quickFallbackMs: 20, quickRetryMs: 20, run: async (o) => void seated.push(o.code), log: () => {} });
+    const old = manager.create({});
+    old.addParticipant({ id: 'h', name: 'Ada', kind: 'human', role: 'player', via: 'ws' });
+    // the old lobby is gone from the manager, and a different match now answers to the same code
+    const impostor = manager.create({});
+    manager.resolveCode = (c: string) => (c === old.joinCode ? { ok: true, match: impostor } : { ok: false, error: 'not_found' }) as ReturnType<MatchManager['resolveCode']>;
+    impostor.addParticipant({ id: 'h2', name: 'Bo', kind: 'human', role: 'player', via: 'ws' });
+    // drive the fallback directly through a quick-match lobby that has since been replaced
+    (house as unknown as { fallback(p: string, m: unknown): void }).fallback('easy', old);
+    await sleep(30);
+    expect(seated).toHaveLength(0);
+    house.close();
+    manager.shutdown();
+  });
+
+  it('an expired lobby is dropped from the queue and the next caller gets a fresh one', async () => {
+    const app = await startApp({ port: 0, apiKeys: [KEY], publicDir: publicDir(), houseBots: 1, quickFallbackMs: 30, quickRetryMs: 30, botRunner: async () => {} });
+    try {
+      const a = (await (await post(app.url + '/api/quickmatch', { preset: 'easy' })).json()) as { matchId: string; joinCode: string };
+      const m = app.manager.get(a.matchId)!;
+      m.status = 'ended'; // stands in for expiry/eviction: the lobby is no longer joinable
+      await sleep(150);
+      const b = (await (await post(app.url + '/api/quickmatch', { preset: 'easy' })).json()) as { matchId: string; created: boolean };
+      expect(b.created).toBe(true);
+      expect(b.matchId).not.toBe(a.matchId);
+    } finally {
+      await app.close();
+    }
   });
 });
 

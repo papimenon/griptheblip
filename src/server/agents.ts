@@ -11,9 +11,6 @@ interface Agent {
   name: string;
   /** the API-key principal that registered this agent; only it may act as the agent */
   principal: string;
-  createdAt: number;
-  /** matches this agent has taken a seat in; used to tell when the registration is no longer needed */
-  matchIds: Set<string>;
 }
 
 export interface AgentServiceOptions {
@@ -54,7 +51,7 @@ export class AgentService {
     const name = displayName.trim().slice(0, 40);
     if (!name) throw new ApiError(400, 'invalid_name', 'display_name is required');
     const id = randomUUID();
-    this.agents.set(id, { id, name, principal, createdAt: Date.now(), matchIds: new Set() });
+    this.agents.set(id, { id, name, principal });
     return { agent_id: id };
   }
 
@@ -62,19 +59,11 @@ export class AgentService {
     return this.agents.size;
   }
 
-  /**
-   * Forget this principal's agents that have no live match any more (never joined one, or every match they joined
-   * has ended or been evicted). Registrations younger than `graceMs` are kept so a bot between register and join survives.
-   */
-  releaseIdle(principal: string, graceMs = 30_000): number {
+  /** Forget every agent this principal registered (a house-bot run's own principal, when that run is over). */
+  releasePrincipal(principal: string): number {
     let n = 0;
     for (const [id, a] of this.agents) {
-      if (a.principal !== principal || Date.now() - a.createdAt < graceMs) continue;
-      const live = [...a.matchIds].some((m) => {
-        const match = this.manager.get(m);
-        return match !== undefined && match.status !== 'ended';
-      });
-      if (!live) {
+      if (a.principal === principal) {
         this.agents.delete(id);
         n += 1;
       }
@@ -106,7 +95,6 @@ export class AgentService {
     }
     const res = r.match.addParticipant({ id: a.id, name: a.name, kind: 'agent', role: 'player', via: 'http' });
     if (!res.ok) throw new ApiError(409, res.error, `cannot join: ${res.error.replace('_', ' ')}`);
-    a.matchIds.add(r.match.id);
     return {
       match_id: r.match.id,
       message: WORK_TOGETHER,
