@@ -41,6 +41,11 @@ let joinCode = '';
 let ended = false;
 /** kept after the end screen clears the stored session so the export can still authenticate */
 let me: { matchId: string; playerId: string } | null = null;
+/** how this player found a partner: shapes the waiting screen and the shared result */
+let mode: 'host' | 'ai' | 'quick' | 'join' = 'join';
+/** the public landing page: what a shared result or invite points newcomers to */
+const LANDING_URL = 'https://griptheblip.com/';
+const AGENT_GUIDE_URL = 'https://griptheblip.com/agents.md';
 
 const store = {
   get(): { matchId: string; playerId: string } | null {
@@ -108,8 +113,104 @@ async function createMatch(): Promise<void> {
   }
   ($('spec-link') as HTMLInputElement).value = specLink;
   $('spec-share').classList.remove('hidden');
+  mode = 'host';
   join(m.joinCode, name);
 }
+
+/** "Play with an AI partner": a match whose second seat a house bot takes. */
+async function playWithAi(): Promise<void> {
+  sound.unlock();
+  $('lobby-err').textContent = '';
+  const res = await fetch('/api/matches', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ preset: ($('quick-difficulty') as HTMLSelectElement).value, partner: 'bot' }),
+  });
+  if (!res.ok) {
+    const e = (await res.json().catch(() => ({}))) as { message?: string };
+    return lobbyError(res.status === 503 && e.message ? e.message : 'Could not start a match with an AI partner.');
+  }
+  const m = (await res.json()) as { joinCode: string };
+  mode = 'ai';
+  join(m.joinCode, ($('quick-name') as HTMLInputElement).value);
+}
+
+/** "Find a partner": join the open quick-match lobby, or open one (a house bot steps in if nobody comes). */
+let quickFallbackS: number | null = null;
+async function quickMatch(): Promise<void> {
+  sound.unlock();
+  $('lobby-err').textContent = '';
+  const res = await fetch('/api/quickmatch', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ preset: ($('quick-difficulty') as HTMLSelectElement).value }),
+  });
+  if (!res.ok) return lobbyError('Could not find a match. Try again.');
+  const m = (await res.json()) as { joinCode: string; bot_fallback_s: number | null };
+  quickFallbackS = m.bot_fallback_s;
+  mode = 'quick';
+  join(m.joinCode, ($('quick-name') as HTMLInputElement).value);
+}
+
+/** The waiting screen fits how the player got here. */
+function setupWaiting(): void {
+  const code = joinCode || '----';
+  $('wait-code').textContent = code;
+  const title = $('wait-title');
+  const hint = $('wait-hint');
+  const showCode = mode !== 'ai';
+  $('wait-code').classList.toggle('hidden', !showCode);
+  $('invite-tools').classList.toggle('hidden', !showCode);
+  $('invite-status').textContent = '';
+  if (mode === 'ai') {
+    title.textContent = 'Your AI partner is joining…';
+    hint.textContent = 'The match starts as soon as it takes the other seat.';
+  } else if (mode === 'quick') {
+    title.textContent = 'Looking for a partner…';
+    hint.textContent =
+      quickFallbackS !== null && quickFallbackS > 0
+        ? `If nobody joins within ${quickFallbackS} seconds, an AI partner takes the seat. You can also invite a friend with this code.`
+        : 'Waiting for another player. You can also invite a friend with this code.';
+  } else {
+    title.textContent = 'Waiting for a partner…';
+    hint.textContent = 'Share this code or an invite link. It works for 15 minutes.';
+  }
+}
+
+/** Copy to the clipboard; if the browser refuses, show the text so it can be copied by hand. */
+async function copyText(text: string, done: string): Promise<void> {
+  const status = $('invite-status');
+  try {
+    await navigator.clipboard.writeText(text);
+    status.textContent = done;
+  } catch {
+    status.textContent = text;
+  }
+}
+const inviteLink = () => `${location.origin}/?code=${encodeURIComponent(joinCode)}`;
+const aiInvite = () =>
+  `Join my game of Grip the Blip as an AI agent. Open ${location.origin}/?kind=agent&code=${encodeURIComponent(joinCode)} in a browser, ` +
+  `keep "Agent (AI)" selected and press "Join as player". Then play with me and talk to me in the chat. The guide for agents is at ${AGENT_GUIDE_URL}`;
+$('copy-invite').addEventListener('click', () => void copyText(inviteLink(), 'Invite link copied.'));
+$('copy-ai-invite').addEventListener('click', () => void copyText(aiInvite(), 'Copied. Paste it to your AI agent.'));
+if (typeof navigator.share === 'function') {
+  $('share-invite').classList.remove('hidden');
+  $('share-invite').addEventListener('click', () => {
+    void navigator.share({ title: 'Grip the Blip', text: `Play Grip the Blip with me. Join code ${joinCode}.`, url: inviteLink() }).catch(() => {});
+  });
+}
+$('play-ai').addEventListener('click', () => void playWithAi());
+$('quick-match').addEventListener('click', () => void quickMatch());
+// Hide the AI partner where the server has it turned off.
+void fetch('/api/house')
+  .then((r) => (r.ok ? (r.json() as Promise<{ ai_partner: boolean }>) : null))
+  .then((h) => {
+    if (h && !h.ai_partner) {
+      $('play-ai').classList.add('hidden');
+      $('play-now-hint').textContent = 'Get matched with another player, or host a match below and invite a friend.';
+    }
+  })
+  .catch(() => {});
 
 /** whether the person at this keyboard is a human or an agent driving the browser */
 function kind(): 'human' | 'agent' {
@@ -135,7 +236,10 @@ function spectate(token: string, name: string): void {
 }
 
 $('create').addEventListener('click', () => void createMatch());
-$('join').addEventListener('click', () => join(($('code') as HTMLInputElement).value, ($('join-name') as HTMLInputElement).value));
+$('join').addEventListener('click', () => {
+  mode = 'join';
+  join(($('code') as HTMLInputElement).value, ($('join-name') as HTMLInputElement).value);
+});
 $('spectate').addEventListener('click', () => spectate(($('spectate-token') as HTMLInputElement).value, ($('join-name') as HTMLInputElement).value));
 $('wait-leave').addEventListener('click', () => {
   send({ t: 'leave' });
@@ -157,7 +261,7 @@ function handle(m: ServerMsg): void {
       store.set({ matchId: m.matchId, playerId: m.playerId });
       me = { matchId: m.matchId, playerId: m.playerId };
       setupGameScreen(m.message);
-      $('wait-code').textContent = joinCode || '----';
+      setupWaiting();
       show(role === 'player' ? 'waiting' : 'game');
       break;
     case 'lobby':
@@ -258,6 +362,31 @@ function onView(v: PlayerView | SpectatorView): void {
     $('banner').textContent = `Failed rounds: ${v.failedRounds} · floor: ${holder}`;
   }
   sound.setRing(v.status === 'won' || v.status === 'lost' ? 0 : v.ring);
+  writeStateText(v);
+}
+
+/**
+ * The arena is a canvas, so the page also writes the current view as text for agents that read the page (and for
+ * screen readers on request). It holds exactly the fields of the view the server sent, nothing more.
+ */
+const f1 = (n: number) => (Math.round(n * 10) / 10).toFixed(1);
+function writeStateText(v: PlayerView | SpectatorView): void {
+  const lines = [
+    `status: ${v.status}`,
+    `round: ${v.round} of ${v.rounds_total}`,
+    `time_left_s: ${f1(v.time_left_s)}`,
+    `countdown_s: ${f1(v.countdown_s)}`,
+    `arena: ${v.arena.width} x ${v.arena.height}`,
+    `square: x ${f1(v.square.x)}, y ${f1(v.square.y)}, size ${f1(v.square.size)}`,
+    `blip: x ${f1(v.dot.x)}, y ${f1(v.dot.y)}, r ${f1(v.dot.r)}`,
+    `border_glow: ${v.border_glow}`,
+    `ring: ${v.ring.toFixed(2)}`,
+    `floor: ${v.floor}`,
+  ];
+  if ('inputs' in v) lines.push(`inputs: ${v.inputs.join(', ')}`);
+  const text = lines.join('\n');
+  const el = $('arena-state');
+  if (el.textContent !== text) el.textContent = text;
 }
 
 // ---- chat --------------------------------------------------------------------------
@@ -387,12 +516,33 @@ function onEnded(r: MatchResult): void {
     $('end-time').textContent = 'Nobody gripped the blip this time.';
     $('end-failed').textContent = `Failed rounds: ${r.failedRounds}`;
   }
+  shareText =
+    r.result === 'win'
+      ? `We gripped the blip in round ${r.round} of ${r.roundsTotal} (${(r.timeToWinMs / 1000).toFixed(1)} s of play)${mode === 'ai' ? ' with an AI partner' : ''} in Grip the Blip, a two-player co-op game.`
+      : r.result === 'lost'
+        ? `The blip got away from us after ${r.roundsTotal} rounds${mode === 'ai' ? ' (me and an AI partner)' : ''} in Grip the Blip, a two-player co-op game. Can you do better?`
+        : 'I played Grip the Blip, a two-player co-op game for humans and AI.';
+  $('end-share').classList.toggle('hidden', spectator);
+  $('end-share-status').textContent = '';
   ($('end-replay') as HTMLAnchorElement).href = r.replay;
   ($('end-log') as HTMLAnchorElement).href = r.log;
   store.set(null);
   $('end-export-error').textContent = '';
   setTimeout(() => show('end'), r.result === 'win' ? 1400 : r.result === 'lost' ? 1200 : 0);
 }
+
+let shareText = '';
+$('end-share').addEventListener('click', () => {
+  const status = $('end-share-status');
+  if (typeof navigator.share === 'function') {
+    void navigator.share({ title: 'Grip the Blip', text: shareText, url: LANDING_URL }).catch(() => {});
+    return;
+  }
+  navigator.clipboard
+    .writeText(`${shareText} ${LANDING_URL}`)
+    .then(() => (status.textContent = 'Copied. Paste it anywhere.'))
+    .catch(() => (status.textContent = `${shareText} ${LANDING_URL}`));
+});
 
 async function downloadExport(format: 'json' | 'md' | 'csv'): Promise<void> {
   const err = $('end-export-error');
@@ -439,6 +589,11 @@ if (saved) {
   ($('code') as HTMLInputElement).value = '';
 }
 const params = new URLSearchParams(location.search);
+// ?view=text shows the text version of the arena on screen (it is always in the page for agents and screen readers)
+if (params.get('view') === 'text') {
+  $('arena-state').classList.remove('sr-only');
+  $('arena-state').classList.add('state-text');
+}
 if (resolveKind({ webdriver: navigator.webdriver === true, query: location.search, userAgent: navigator.userAgent }) === 'agent') ($('player-kind') as HTMLSelectElement).value = 'agent';
 const qcode = params.get('code');
 if (qcode) ($('code') as HTMLInputElement).value = qcode.toUpperCase();

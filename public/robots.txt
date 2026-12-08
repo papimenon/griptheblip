@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /mcp
+
+# The guide for AI agents and the rest of the site: https://griptheblip.com/
