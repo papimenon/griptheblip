@@ -436,6 +436,76 @@ describe('manual showcase entries', () => {
     expect(run('scripts/showcase-select.ts', '--src', src, '--out', empty).status).toBe(0);
   }, 120000);
 
+  it('a pre-existing manifest.json.tmp (file or directory) is never touched, and a failed add still rolls back fully', () => {
+    const boom = (): never => {
+      throw new Error('rename failed');
+    };
+    for (const kind of ['file', 'dir'] as const) {
+      const dir = tmp();
+      addManual({ logText: text(rec('base1', 7)), dir, now: at('2026-01-01T00:00:00Z') });
+      if (kind === 'file') writeFileSync(join(dir, 'manifest.json.tmp'), 'precious');
+      else {
+        mkdirSync(join(dir, 'manifest.json.tmp'));
+        writeFileSync(join(dir, 'manifest.json.tmp', 'keep.txt'), 'precious');
+      }
+      const before = snapshot(dir);
+      // success path with the colliding name present
+      addManual({ logText: text(rec('ok-' + kind, 7)), dir, now: at('2026-02-01T00:00:00Z') });
+      expect(existsSync(join(dir, 'manifest.json.tmp')), kind).toBe(true);
+      expect(manifestOf(dir).games.map((g) => g.matchId)).toEqual(['ok-' + kind, 'base1']);
+      // failure path
+      const mid = snapshot(dir);
+      expect(() => addManual({ logText: text(rec('bad-' + kind, 7)), dir, io: { renameSync: boom } })).toThrow(/rename failed/);
+      expect(snapshot(dir), kind).toEqual(mid);
+      expect(before['/manifest.json.tmp'] ?? before['/manifest.json.tmp/keep.txt']).toBe('precious');
+      expect(mid['/manifest.json.tmp'] ?? mid['/manifest.json.tmp/keep.txt']).toBe('precious');
+    }
+    // fresh directory with a failing add: the matches/ dir we created is gone too
+    const parent = tmp();
+    const out = join(parent, 'made-by-add');
+    expect(() => addManual({ logText: text(rec('bad2', 7)), dir: out, io: { renameSync: boom } })).toThrow(/rename failed/);
+    expect(existsSync(out)).toBe(false);
+  });
+
+  it('strictly validates every manifest entry: select/add/remove abort and change nothing', () => {
+    const run = (script: string, ...a: string[]) => spawnSync('npx', ['tsx', script, ...a], { cwd: join(__dirname, '..'), encoding: 'utf8' });
+    const src = tmp();
+    writeFileSync(join(src, 'm.jsonl'), text(rec('strict1', 7)));
+    const cases: [string, (g: Record<string, unknown>) => unknown][] = [
+      ['"manual": "true"', (g) => ({ ...g, manual: 'true' })],
+      ['"manual": 1', (g) => ({ ...g, manual: 1 })],
+      ['manual without addedAt', (g) => ({ ...g, addedAt: undefined })],
+      ['bad addedAt', (g) => ({ ...g, addedAt: 'yesterday' })],
+      ['unsafe matchId', (g) => ({ ...g, matchId: '../x' })],
+      ['non-string title', (g) => ({ ...g, title: 5 })],
+      ['non-string note', (g) => ({ ...g, note: {} })],
+      ['entry not an object', () => 'oops'],
+    ];
+    for (const [label, mutate] of cases) {
+      const dir = tmp();
+      expect(run('scripts/showcase-add.ts', '--log', join(src, 'm.jsonl'), '--out', dir).status).toBe(0);
+      const m = manifestOf(dir);
+      m.games = [mutate(m.games[0] as unknown as Record<string, unknown>)] as ShowcaseManifest['games'];
+      writeFileSync(join(dir, 'manifest.json'), JSON.stringify(m));
+      const before = snapshot(dir);
+      const sel = run('scripts/showcase-select.ts', '--src', src, '--out', dir);
+      expect(sel.status, label).toBe(1);
+      expect(sel.stderr, label).toMatch(/aborting before changing anything/);
+      expect(snapshot(dir), label).toEqual(before);
+      expect(run('scripts/showcase-remove.ts', '--id', 'strict1', '--out', dir).status, label).toBe(1);
+      expect(snapshot(dir), label).toEqual(before);
+      expect(() => addManual({ logText: text(rec('other', 7)), dir }), label).toThrow(ManualError);
+      expect(snapshot(dir), label).toEqual(before);
+    }
+    // duplicate ids in an existing manifest are also rejected
+    const dir = tmp();
+    addManual({ logText: text(rec('d1', 7)), dir });
+    const m = manifestOf(dir);
+    m.games.push(m.games[0] as ShowcaseManifest['games'][number]);
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify(m));
+    expect(() => removeManual(dir, 'd1')).toThrow(/duplicates/);
+  }, 240000);
+
   it('API serves manual entries first (even from an unsorted manifest), stays read-only, 404s unknown ids', async () => {
     const dir = tmp();
     mkdirSync(join(dir, 'matches'));

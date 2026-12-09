@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import type { renameSync as RenameFn, writeFileSync as WriteFn } from 'node:fs';
 import { join } from 'node:path';
 import { parseJsonl } from './leaderboard';
@@ -34,21 +35,58 @@ export function emptyManifest(): ShowcaseManifest {
   return { version: MANIFEST_VERSION, selection: { method: SELECTION_METHOD, scanned: 0, qualifying: 0, wanted: SHOWCASE_SIZE, note: '' }, games: [] };
 }
 
+const ID_RE = /^[\w-]+$/;
+const bad = (what: string): never => {
+  throw new ManualError(`invalid manifest: ${what}`);
+};
+
+/** Strictly validate an existing manifest (every entry) before anything is filtered or mutated. */
+function validateManifest(v: unknown, file: string): ShowcaseManifest {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return bad(`${file} is not an object`);
+  const m = v as Record<string, unknown>;
+  if (!Array.isArray(m.games)) return bad(`${file} has no games array`);
+  const seen = new Set<string>();
+  m.games.forEach((g: unknown, i: number) => {
+    if (typeof g !== 'object' || g === null || Array.isArray(g)) return bad(`games[${i}] is not an object`);
+    const e = g as Record<string, unknown>;
+    if (typeof e.matchId !== 'string' || !ID_RE.test(e.matchId)) return bad(`games[${i}].matchId is missing or unsafe`);
+    if (seen.has(e.matchId)) return bad(`games[${i}] duplicates matchId ${e.matchId}`);
+    seen.add(e.matchId);
+    if (e.manual !== undefined && typeof e.manual !== 'boolean') return bad(`games[${i}] (${e.matchId}): "manual" must be a boolean, got ${JSON.stringify(e.manual)}`);
+    if (e.manual === true && (typeof e.addedAt !== 'string' || !e.addedAt || Number.isNaN(Date.parse(e.addedAt)))) return bad(`games[${i}] (${e.matchId}): manual entry needs an ISO "addedAt"`);
+    if (e.addedAt !== undefined && typeof e.addedAt !== 'string') return bad(`games[${i}] (${e.matchId}): "addedAt" must be a string`);
+    if (e.note !== undefined && typeof e.note !== 'string') return bad(`games[${i}] (${e.matchId}): "note" must be a string`);
+    if (typeof e.title !== 'string') return bad(`games[${i}] (${e.matchId}): "title" must be a string`);
+  });
+  return v as ShowcaseManifest;
+}
+
 export function readManifest(dir: string): ShowcaseManifest {
   const file = join(dir, 'manifest.json');
   if (!existsSync(file)) return emptyManifest();
-  const parsed = JSON.parse(readFileSync(file, 'utf8')) as ShowcaseManifest;
-  if (!parsed || !Array.isArray(parsed.games)) throw new ManualError(`${file} is not a showcase manifest`);
-  return parsed;
+  return validateManifest(JSON.parse(readFileSync(file, 'utf8')), file);
 }
+
+/** Run a cleanup step; a failure here must never skip the remaining steps or mask the original error. */
+const attempt = (fn: () => void): void => {
+  try {
+    fn();
+  } catch {
+    /* best effort */
+  }
+};
+
+/** A temp name nobody else owns, in the same directory (so the final rename is atomic). */
+const tempFor = (file: string): string => `${file}.${process.pid}-${randomBytes(6).toString('hex')}.tmp`;
 
 function writeManifest(dir: string, m: ShowcaseManifest): void {
   const file = join(dir, 'manifest.json');
+  const tmp = tempFor(file);
   try {
-    writeFileSync(`${file}.tmp`, JSON.stringify({ ...m, games: orderGames(m.games) }, null, 2) + '\n');
-    renameSync(`${file}.tmp`, file);
+    writeFileSync(tmp, JSON.stringify({ ...m, games: orderGames(m.games) }, null, 2) + '\n', { flag: 'wx' });
+    renameSync(tmp, file);
   } catch (e) {
-    rmSync(`${file}.tmp`, { force: true });
+    attempt(() => rmSync(tmp, { force: true }));
     throw e;
   }
 }
@@ -86,19 +124,22 @@ export function addManual(o: AddOptions): ShowcaseEntry {
   const matchesDir = join(o.dir, 'matches');
   const logFile = join(matchesDir, `${g.matchId}.jsonl`);
   const manifestFile = join(o.dir, 'manifest.json');
+  const hadDir = existsSync(o.dir);
   const hadMatchesDir = existsSync(matchesDir);
+  const tmp = tempFor(manifestFile);
   const priorLog = existsSync(logFile) ? readFileSync(logFile) : null;
   const next: ShowcaseManifest = { ...manifest, games: orderGames([...manifest.games, entry]) };
   try {
     mkdirSync(matchesDir, { recursive: true });
-    write(`${manifestFile}.tmp`, JSON.stringify(next, null, 2) + '\n');
+    write(tmp, JSON.stringify(next, null, 2) + '\n', { flag: 'wx' }); // exclusive: never touches a file we did not create
     write(logFile, sanitizeLog(lines).map((l) => JSON.stringify(l)).join('\n') + '\n');
-    rename(`${manifestFile}.tmp`, manifestFile);
+    rename(tmp, manifestFile);
   } catch (e) {
-    rmSync(`${manifestFile}.tmp`, { force: true });
-    if (priorLog) writeFileSync(logFile, priorLog);
-    else rmSync(logFile, { force: true });
-    if (!hadMatchesDir) rmSync(matchesDir, { recursive: true, force: true });
+    // each step is independent: one failing cleanup must not skip the others
+    attempt(() => rmSync(tmp, { force: true }));
+    attempt(() => (priorLog ? writeFileSync(logFile, priorLog) : rmSync(logFile, { force: true })));
+    if (!hadMatchesDir) attempt(() => rmSync(matchesDir, { recursive: true, force: true }));
+    if (!hadDir) attempt(() => rmdirSync(o.dir)); // only if we created it, and rmdir refuses a non-empty one
     throw e;
   }
   return entry;
@@ -121,7 +162,5 @@ export function removeManual(dir: string, id: string): void {
  * none; a manifest that exists but cannot be read or parsed throws, so the caller aborts before touching anything.
  */
 export function manualEntries(dir: string): ShowcaseEntry[] {
-  const manual = readManifest(dir).games.filter((g) => g.manual === true);
-  for (const g of manual) if (typeof g.matchId !== 'string' || !/^[\w-]+$/.test(g.matchId)) throw new ManualError(`manifest has a manual entry with an invalid id: ${String(g.matchId)}`);
-  return manual;
+  return readManifest(dir).games.filter((g) => g.manual === true); // readManifest already validated every entry
 }
