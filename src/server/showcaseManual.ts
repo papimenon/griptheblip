@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import type { renameSync as RenameFn, writeFileSync as WriteFn } from 'node:fs';
 import { join } from 'node:path';
 import { parseJsonl } from './leaderboard';
 import {
@@ -43,8 +44,13 @@ export function readManifest(dir: string): ShowcaseManifest {
 
 function writeManifest(dir: string, m: ShowcaseManifest): void {
   const file = join(dir, 'manifest.json');
-  writeFileSync(`${file}.tmp`, JSON.stringify({ ...m, games: orderGames(m.games) }, null, 2) + '\n');
-  renameSync(`${file}.tmp`, file);
+  try {
+    writeFileSync(`${file}.tmp`, JSON.stringify({ ...m, games: orderGames(m.games) }, null, 2) + '\n');
+    renameSync(`${file}.tmp`, file);
+  } catch (e) {
+    rmSync(`${file}.tmp`, { force: true });
+    throw e;
+  }
 }
 
 export interface AddOptions {
@@ -54,6 +60,8 @@ export interface AddOptions {
   title?: string;
   note?: string;
   now?: Date;
+  /** test seam: replaces the fs writers used for the log and the manifest */
+  io?: { writeFileSync?: typeof WriteFn; renameSync?: typeof RenameFn };
 }
 
 /** Validate, replay-verify, sanitize and record a completed game as a manual featured entry. Throws ManualError on any rejection. */
@@ -72,11 +80,27 @@ export function addManual(o: AddOptions): ShowcaseEntry {
   if (o.title?.trim()) entry.title = clip(redact(o.title.trim()), MAX_TITLE);
   if (o.note?.trim()) entry.note = clip(redact(o.note.trim()), MAX_NOTE);
 
-  mkdirSync(join(o.dir, 'matches'), { recursive: true });
-  const body = sanitizeLog(lines).map((l) => JSON.stringify(l)).join('\n') + '\n';
-  writeFileSync(join(o.dir, 'matches', `${g.matchId}.jsonl`), body);
-  manifest.games.push(entry);
-  writeManifest(o.dir, manifest);
+  // Stage the manifest first, then the log, then publish by rename; on any failure restore the previous state exactly.
+  const write = o.io?.writeFileSync ?? writeFileSync;
+  const rename = o.io?.renameSync ?? renameSync;
+  const matchesDir = join(o.dir, 'matches');
+  const logFile = join(matchesDir, `${g.matchId}.jsonl`);
+  const manifestFile = join(o.dir, 'manifest.json');
+  const hadMatchesDir = existsSync(matchesDir);
+  const priorLog = existsSync(logFile) ? readFileSync(logFile) : null;
+  const next: ShowcaseManifest = { ...manifest, games: orderGames([...manifest.games, entry]) };
+  try {
+    mkdirSync(matchesDir, { recursive: true });
+    write(`${manifestFile}.tmp`, JSON.stringify(next, null, 2) + '\n');
+    write(logFile, sanitizeLog(lines).map((l) => JSON.stringify(l)).join('\n') + '\n');
+    rename(`${manifestFile}.tmp`, manifestFile);
+  } catch (e) {
+    rmSync(`${manifestFile}.tmp`, { force: true });
+    if (priorLog) writeFileSync(logFile, priorLog);
+    else rmSync(logFile, { force: true });
+    if (!hadMatchesDir) rmSync(matchesDir, { recursive: true, force: true });
+    throw e;
+  }
   return entry;
 }
 
@@ -92,11 +116,12 @@ export function removeManual(dir: string, id: string): void {
   rmSync(join(dir, 'matches', `${id}.jsonl`), { force: true });
 }
 
-/** Rebuild-time helper for showcase:select: the manual entries of an existing manifest. */
+/**
+ * Rebuild-time helper for showcase:select: the manual entries of an existing manifest. A missing manifest means
+ * none; a manifest that exists but cannot be read or parsed throws, so the caller aborts before touching anything.
+ */
 export function manualEntries(dir: string): ShowcaseEntry[] {
-  try {
-    return readManifest(dir).games.filter((g) => g.manual === true && /^[\w-]+$/.test(g.matchId));
-  } catch {
-    return [];
-  }
+  const manual = readManifest(dir).games.filter((g) => g.manual === true);
+  for (const g of manual) if (typeof g.matchId !== 'string' || !/^[\w-]+$/.test(g.matchId)) throw new ManualError(`manifest has a manual entry with an invalid id: ${String(g.matchId)}`);
+  return manual;
 }

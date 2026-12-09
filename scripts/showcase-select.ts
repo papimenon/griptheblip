@@ -34,7 +34,13 @@ if (!Number.isInteger(top) || top < 1 || top > 1000) {
 }
 
 // Manual entries (showcase:add) are carried over untouched and never compete for the auto slots.
-const manual = manualEntries(out);
+let manual: ReturnType<typeof manualEntries>;
+try {
+  manual = manualEntries(out);
+} catch (err) {
+  console.error(`aborting before changing anything: cannot read the existing manifest in ${out}: ${err instanceof Error ? err.message : String(err)}`);
+  process.exit(1);
+}
 const manualIds = new Set(manual.map((m) => m.matchId));
 const games: Extracted[] = [];
 const lines = new Map<string, ReturnType<typeof parseJsonl>>();

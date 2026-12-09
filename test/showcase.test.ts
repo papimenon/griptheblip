@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -354,6 +354,86 @@ describe('manual showcase entries', () => {
     expect(manifestOf(dir).games.map((g) => g.matchId)).toEqual(['cli1', 'auto9']);
     expect(run('scripts/showcase-remove.ts', '--id', 'cli1', '--out', dir).status).toBe(0);
     expect(manifestOf(dir).games.map((g) => g.matchId)).toEqual(['auto9']);
+  }, 120000);
+
+  const snapshot = (dir: string): Record<string, string> => {
+    const out: Record<string, string> = {};
+    const walk = (d: string): void => {
+      for (const n of readdirSync(d).sort()) {
+        const f = join(d, n);
+        if (statSync(f).isDirectory()) {
+          out[f.slice(dir.length) + '/'] = '';
+          walk(f);
+        } else out[f.slice(dir.length)] = readFileSync(f, 'utf8');
+      }
+    };
+    walk(dir);
+    return out;
+  };
+
+  it('a failed add leaves the directory byte-identical (manifest rename or log write failing)', () => {
+    const dir = tmp();
+    addManual({ logText: text(rec('keep1', 7)), dir, now: at('2026-01-01T00:00:00Z') });
+    const before = snapshot(dir);
+    const boom = (): never => {
+      throw new Error('disk full');
+    };
+    expect(() => addManual({ logText: text(rec('fail1', 7)), dir, io: { renameSync: boom } })).toThrow(/disk full/);
+    expect(snapshot(dir)).toEqual(before);
+    const realWrite = writeFileSync;
+    let n = 0;
+    const flaky = ((f: string, d: string) => {
+      if (++n === 2) throw new Error('write failed'); // manifest staged, log write fails
+      return realWrite(f, d);
+    }) as typeof writeFileSync;
+    expect(() => addManual({ logText: text(rec('fail2', 7)), dir, io: { writeFileSync: flaky } })).toThrow(/write failed/);
+    expect(snapshot(dir)).toEqual(before);
+    // failure on a fresh directory leaves no matches/ dir or tmp file behind either
+    const fresh = tmp();
+    expect(() => addManual({ logText: text(rec('fail3', 7)), dir: fresh, io: { renameSync: boom } })).toThrow(/disk full/);
+    expect(snapshot(fresh)).toEqual({});
+  });
+
+  it('showcase:select with --top 1 keeps the manual entry untouched and fills the one auto slot independently', () => {
+    const dir = tmp();
+    const src = tmp();
+    const run = (script: string, ...a: string[]) => spawnSync('npx', ['tsx', script, ...a], { cwd: join(__dirname, '..'), encoding: 'utf8' });
+    const manualLog = join(src, 'manual-src.jsonl');
+    writeFileSync(manualLog, text(rec('man-top', 7)));
+    expect(run('scripts/showcase-add.ts', '--log', manualLog, '--out', dir).status).toBe(0);
+    const manualBefore = readFileSync(join(dir, 'matches', 'man-top.jsonl'), 'utf8');
+    const auto = tmp();
+    for (const id of ['a1', 'a2', 'a3']) writeFileSync(join(auto, `${id}.jsonl`), text(rec(id, 7)));
+    const sel = run('scripts/showcase-select.ts', '--src', auto, '--src', src, '--out', dir, '--top', '1');
+    expect(sel.status, sel.stderr).toBe(0);
+    const ids = manifestOf(dir).games.map((g) => g.matchId);
+    expect(ids).toHaveLength(2);
+    expect(ids[0]).toBe('man-top'); // the manual game is also in --src but is not re-picked as auto
+    expect(manifestOf(dir).games.filter((g) => g.manual !== true)).toHaveLength(1);
+    expect(readFileSync(join(dir, 'matches', 'man-top.jsonl'), 'utf8')).toBe(manualBefore);
+    expect(readdirSync(join(dir, 'matches')).sort()).toEqual([...ids.map((i) => `${i}.jsonl`)].sort());
+  }, 120000);
+
+  it('showcase:select aborts without deleting anything when the existing manifest is malformed', () => {
+    const dir = tmp();
+    const src = tmp();
+    const run = (script: string, ...a: string[]) => spawnSync('npx', ['tsx', script, ...a], { cwd: join(__dirname, '..'), encoding: 'utf8' });
+    const logFile = join(src, 'm.jsonl');
+    writeFileSync(logFile, text(rec('guard1', 7)));
+    expect(run('scripts/showcase-add.ts', '--log', logFile, '--out', dir).status).toBe(0);
+    writeFileSync(join(dir, 'manifest.json'), '{ not json');
+    const before = snapshot(dir);
+    const sel = run('scripts/showcase-select.ts', '--src', src, '--out', dir);
+    expect(sel.status).toBe(1);
+    expect(sel.stderr).toMatch(/aborting before changing anything/);
+    expect(snapshot(dir)).toEqual(before);
+    writeFileSync(join(dir, 'manifest.json'), '{"games": 5}'); // parses but is not a manifest
+    const before2 = snapshot(dir);
+    expect(run('scripts/showcase-select.ts', '--src', src, '--out', dir).status).toBe(1);
+    expect(snapshot(dir)).toEqual(before2);
+    // a missing manifest is fine
+    const empty = tmp();
+    expect(run('scripts/showcase-select.ts', '--src', src, '--out', empty).status).toBe(0);
   }, 120000);
 
   it('API serves manual entries first (even from an unsorted manifest), stays read-only, 404s unknown ids', async () => {
