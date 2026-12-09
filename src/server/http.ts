@@ -188,6 +188,8 @@ export function createHttpServer(deps: HttpDeps): Server {
       const principal = authenticate(req, deps.apiKeys, (k) => deps.house.principalForKey(k));
       if (!principal) return json(res, 401, { error: 'unauthorized' });
       const body = method === 'POST' ? await readBody(req) : undefined;
+      // The body may take a while to arrive; a house-run credential can be revoked meanwhile.
+      if (authenticate(req, deps.apiKeys, (k) => deps.house.principalForKey(k)) !== principal) return json(res, 401, { error: 'unauthorized' });
       return mcp.handle(req, res, body, principal);
     }
 
@@ -323,6 +325,8 @@ export function createHttpServer(deps: HttpDeps): Server {
       const tool = agentCall[1] as string;
       if (!Object.prototype.hasOwnProperty.call(httpToolSchemas, tool)) throw new ApiError(404, 'unknown_tool');
       const body = await readBody(req);
+      // Re-check after the body: a house-run credential revoked while it was arriving must not register or act.
+      if (authenticate(req, deps.apiKeys, (k) => deps.house.principalForKey(k)) !== principal) throw new ApiError(401, 'unauthorized');
       // Cancel long-polls when the client goes away.
       const ac = new AbortController();
       res.on('close', () => {

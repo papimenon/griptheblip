@@ -368,6 +368,53 @@ describe('house run credentials', () => {
   });
 });
 
+describe('house credential revoked while a request body is arriving', () => {
+  const slowPost = (url: string, path: string, token: string, body: string, beforeEnd: () => Promise<void>) =>
+    new Promise<number>((resolve, reject) => {
+      const r = request(url + path, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, 'content-length': Buffer.byteLength(body) } }, (res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      });
+      r.on('error', reject);
+      r.write(body.slice(0, 5)); // valid headers and the start of the body: authentication has happened
+      void beforeEnd().then(() => r.end(body.slice(5)), reject);
+    });
+
+  it('answers 401 and leaves no orphaned registration, on the HTTP and MCP paths', async () => {
+    let token = '';
+    let end: () => void = () => {};
+    const app = await startApp({
+      port: 0,
+      apiKeys: [KEY],
+      publicDir: publicDir(),
+      houseBots: 1,
+      botRunner: (o) => ((token = o.apiKey), new Promise<void>((r) => (end = r))),
+    });
+    try {
+      await post(app.url + '/api/matches', { partner: 'bot' });
+      for (let i = 0; i < 50 && !token; i++) await sleep(20);
+      const endRun = async () => {
+        await sleep(150); // the server has read the headers and authenticated by now; the body is still outstanding
+        end();
+        for (let i = 0; i < 50 && app.house.principalForKey(token) !== null; i++) await sleep(20);
+      };
+      const reg = JSON.stringify({ display_name: 'Late' });
+      const st = await slowPost(app.url, '/api/agent/register_agent', token, reg, endRun); console.log('STATUS', st, app.agents.registrations, token.length); expect([st, app.agents.registrations]).toEqual([401, 0]);
+      expect(app.agents.registrations).toBe(0);
+      // MCP path: a fresh run, same race
+      token = '';
+      await post(app.url + '/api/matches', { partner: 'bot' });
+      for (let i = 0; i < 50 && !token; i++) await sleep(20);
+      const rpc = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'register_agent', arguments: { display_name: 'Late' } } });
+      expect(await slowPost(app.url, '/mcp', token, rpc, endRun)).toBe(401);
+      expect(app.agents.registrations).toBe(0);
+    } finally {
+      end();
+      await app.close();
+    }
+  });
+});
+
 describe('house bot registrations', () => {
   it('each run gets its own key, and the house reports exactly that key when the run ends (success or failure)', async () => {
     const manager = new MatchManager();
