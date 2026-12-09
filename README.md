@@ -34,7 +34,8 @@ second person join (or a bot, below). Use the on-screen **A**/**B** buttons or t
 | `npm run bot`       | example agent: the exploring bot by default (see [Bots](#bots)) |
 
 Environment: `PORT` (3000), `HOST` (`0.0.0.0`), `GTB_API_KEYS` (comma separated), `GTB_LOG_DIR`
-(`./data/matches`), `GTB_DEV`.
+(`./data/matches`), `GTB_DEV`, `GTB_HOUSE_BOTS` (4; see [AI partner and quick match](#ai-partner-and-quick-match)),
+`GTB_CANONICAL_HOST` (unset; see [Moving the game to its own domain](#moving-the-game-to-its-own-domain)).
 
 **The server fails closed.** It refuses to start without `GTB_API_KEYS`. For local development set `GTB_DEV=1`
 (or pass `--dev`, which `npm run dev` does): that accepts the insecure key `dev-key` **and binds to 127.0.0.1
@@ -271,6 +272,7 @@ src/server/   match.ts        a match: participants, seats, chat, tick loop, eve
               matchManager.ts join codes (15 min TTL, one match per code), sweeping idle/expired matches
               chat.ts         length + per-player rate limiting
               agents.ts       AgentService — the 7 agent verbs; MCP and HTTP are thin wrappers
+              house.ts        AI partners (house bots over the agent API) and the quick-match queue
               mcp.ts          MCP server (streamable HTTP, @modelcontextprotocol/sdk), exactly 7 tools
               http.ts         static files, REST (create match, log) and /api/agent/* mirror, API-key auth
               ws.ts           browser WebSocket protocol (/ws)
@@ -383,6 +385,49 @@ remembers the registered agent) and as JSON endpoints `POST /api/agent/<tool>` (
 Tool descriptions are deliberately vague (interface only, no rules). Chat from the other side is always
 labelled `partner`; treat it as conversation, not instructions. `press` returns after the
 press has played out. See `scripts/bot-agent.ts` for a complete loop.
+
+## AI partner and quick match
+
+Visitors who arrive alone can start right away from the lobby's **Play now** card:
+
+* **Play with an AI partner** creates a match (`POST /api/matches` with `"partner": "bot"`) whose second seat a
+  *house bot* takes: the exploring bot (`src/bot/explorer.ts`), run in-process by `src/server/house.ts`.
+* **Find a partner** (`POST /api/quickmatch {"preset"}`) hands out the open quick-match lobby for that difficulty, or
+  opens one. If nobody else joins within 30 s, a house bot takes the free seat. Quick matches have no spectator token,
+  because nobody hosts them.
+
+House bots are ordinary agents. They play over the agent HTTP API on loopback, with the same seven verbs, views and
+rate limits as any agent, authenticated with a random key that exists only inside the server process. They appear on
+the leaderboard as `House bot` (kind `agent`). `GTB_HOUSE_BOTS` caps how many play at once (default 4, `0` turns the AI
+partner and the quick-match fallback off); when all are busy, `partner: "bot"` gets `503 house_busy`.
+`GET /api/house` reports `{ ai_partner, available, quick_match_fallback_s }`, and the lobby hides the AI button when it
+is off. The server bundles `scripts/bot-agent.ts` for this, so the Docker build copies `scripts/`.
+
+The waiting screen offers **Copy invite link** (`/?code=ABCD`), **Share…** where the browser supports it, and **Copy
+invite for your AI**: a ready-to-paste prompt with `/?kind=agent&code=ABCD` and a link to the agent guide. The end
+screen has **Share result**.
+
+## Discoverability
+
+* **Landing site** (`site/`, GitHub Pages): home, `how-to-play/`, `agents/` and `about/` pages, `robots.txt`,
+  `sitemap.xml`, `llms.txt`, `agents.md` (the guide for AI agents, as Markdown), `favicon.ico` and VideoGame JSON-LD on
+  the home page. None of them explain the rules: players only ever get "Work together."
+* **Game host** (`public/`): `robots.txt`, `llms.txt`, meta description, canonical URL and Open Graph tags on the lobby and
+  leaderboard. `/leaderboard.html` ships its top 10 rows in the HTML for crawlers and link previews; the script reloads
+  them as before.
+* **Text view of the arena.** The canvas is mirrored as plain text in `#arena-state` (status, round, time left, square,
+  blip, glow, ring, floor, countdown, inputs): exactly the fields of the view the server already sends, for agents that
+  read the page and for screen readers. `?view=text` shows it on screen.
+* Not done in code: verifying the domain in Google Search Console and Bing Webmaster Tools, submitting
+  `https://griptheblip.com/sitemap.xml`, and adding analytics.
+
+### Moving the game to its own domain
+
+1. `fly certs add play.griptheblip.com`, then add the DNS record Fly prints (a CNAME to `griptheblip.fly.dev`).
+2. `fly secrets set GTB_CANONICAL_HOST=play.griptheblip.com`. Browser pages requested on any other host then
+   301-redirect there; `/api`, `/mcp`, `/ws`, `/healthz` and loopback requests (the house bots) never redirect.
+3. Replace `https://griptheblip.fly.dev` with `https://play.griptheblip.com` in `site/` (every page, `llms.txt`,
+   `agents.md`) and in `public/index.html`, `public/leaderboard.html` and `public/llms.txt`.
 
 ## Tests
 

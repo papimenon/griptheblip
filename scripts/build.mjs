@@ -13,6 +13,9 @@ if (target === 'server' || target === 'all') {
     format: 'esm',
     target: 'node20',
     packages: 'external',
+    // The server bundles scripts/bot-agent.ts for its house bots. The bot CLI's lazy LLM runner is never used there,
+    // so its import stays as written instead of pulling the LLM code into the server bundle.
+    plugins: [{ name: 'keep-llm-runner-out', setup: (b) => b.onResolve({ filter: /^\.\/llm-player$/ }, (a) => ({ path: a.path, external: true })) }],
     sourcemap: true,
   });
 }

@@ -18,6 +18,8 @@ export interface AgentServiceOptions {
   maxPollsPerAgent?: number;
   /** outstanding long-polls allowed across the whole server */
   maxPollsGlobal?: number;
+  /** consulted when registering, after every await on the way in: false rejects the registration (revoked credential) */
+  principalLive?: (principal: string) => boolean;
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -34,6 +36,7 @@ export class AgentService {
   private pollsTotal = 0;
   private readonly maxPollsPerAgent: number;
   private readonly maxPollsGlobal: number;
+  private readonly principalLive: (principal: string) => boolean;
 
   constructor(
     private readonly manager: MatchManager,
@@ -41,6 +44,7 @@ export class AgentService {
   ) {
     this.maxPollsPerAgent = opts.maxPollsPerAgent ?? 2;
     this.maxPollsGlobal = opts.maxPollsGlobal ?? 500;
+    this.principalLive = opts.principalLive ?? (() => true);
   }
 
   get activePolls(): number {
@@ -48,11 +52,29 @@ export class AgentService {
   }
 
   register(displayName: string, principal: string): { agent_id: string } {
+    // The one choke point for HTTP and MCP alike: runs synchronously right before the registration is created.
+    if (!this.principalLive(principal)) throw new ApiError(401, 'unauthorized', 'this credential is no longer valid');
     const name = displayName.trim().slice(0, 40);
     if (!name) throw new ApiError(400, 'invalid_name', 'display_name is required');
     const id = randomUUID();
     this.agents.set(id, { id, name, principal });
     return { agent_id: id };
+  }
+
+  get registrations(): number {
+    return this.agents.size;
+  }
+
+  /** Forget every agent this principal registered (a house-bot run's own principal, when that run is over). */
+  releasePrincipal(principal: string): number {
+    let n = 0;
+    for (const [id, a] of this.agents) {
+      if (a.principal === principal) {
+        this.agents.delete(id);
+        n += 1;
+      }
+    }
+    return n;
   }
 
   private agent(agentId: string | undefined, principal: string): Agent {
