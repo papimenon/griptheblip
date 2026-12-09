@@ -42,7 +42,7 @@ export interface App {
 
 export async function startApp(opts: AppOptions): Promise<App> {
   const manager = new MatchManager(opts);
-  const agents = new AgentService(manager, { maxPollsPerAgent: opts.maxPollsPerAgent, maxPollsGlobal: opts.maxPollsGlobal });
+  const agents = new AgentService(manager, { maxPollsPerAgent: opts.maxPollsPerAgent, maxPollsGlobal: opts.maxPollsGlobal, principalLive: (p) => house.principalLive(p) });
   const mcp = new McpHttpHandler(agents);
   let botBase = '';
   const house = new HouseService(manager, {

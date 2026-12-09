@@ -26,6 +26,8 @@ export interface HouseOptions {
   log?: (msg: string) => void;
 }
 
+const RUN_PRINCIPAL_PREFIX = 'house-run-';
+
 /** A bot plays a whole match at most: 3 rounds of 3:00 plus countdowns, with margin. */
 const BOT_MAX_SECONDS = 660;
 
@@ -39,6 +41,8 @@ export class HouseService {
   private active = 0;
   /** sha256(run token) -> that run's principal; an entry exists only while its run is playing */
   private readonly runTokens = new Map<string, string>();
+  /** principals of the runs that are playing right now */
+  private readonly livePrincipals = new Set<string>();
   /** at most one open quick-match lobby per difficulty */
   private readonly quick = new Map<PresetName, string>();
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
@@ -80,8 +84,9 @@ export class HouseService {
     // Every run gets its own random credential and principal, valid only while the run plays. Nothing is derived from a
     // shared secret, so one run's credential says nothing about another's.
     const token = randomBytes(24).toString('hex');
-    const principal = `house-run-${randomUUID()}`;
+    const principal = `${RUN_PRINCIPAL_PREFIX}${randomUUID()}`;
     this.runTokens.set(sha(token), principal);
+    this.livePrincipals.add(principal);
     const run = this.opts.run ?? defaultRunner;
     void Promise.resolve()
       .then(() => run({ baseUrl: this.opts.baseUrl(), apiKey: token, name: this.name, code: match.joinCode, maxSeconds: BOT_MAX_SECONDS }))
@@ -91,6 +96,7 @@ export class HouseService {
       .finally(() => {
         this.active -= 1;
         this.runTokens.delete(sha(token)); // revoked the moment the run ends
+        this.livePrincipals.delete(principal);
         try {
           this.opts.onBotDone?.(principal);
         } catch {
@@ -104,6 +110,11 @@ export class HouseService {
       for (const p of match.players) if (p.kind === 'agent' && p.via === 'http' && p.name === this.name) match.leave(p);
     });
     return true;
+  }
+
+  /** Whether a principal may still act: every non-house principal always, a house run only while it plays. */
+  principalLive(principal: string): boolean {
+    return !principal.startsWith(RUN_PRINCIPAL_PREFIX) || this.livePrincipals.has(principal);
   }
 
   /** The principal a house-bot credential belongs to, or null if it was never issued or its run is over. */
@@ -170,6 +181,7 @@ export class HouseService {
     this.timers.clear();
     this.quick.clear();
     this.runTokens.clear();
+    this.livePrincipals.clear();
   }
 }
 

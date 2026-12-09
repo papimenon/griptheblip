@@ -369,18 +369,19 @@ describe('house run credentials', () => {
 });
 
 describe('house credential revoked while a request body is arriving', () => {
-  const slowPost = (url: string, path: string, token: string, body: string, beforeEnd: () => Promise<void>) =>
-    new Promise<number>((resolve, reject) => {
-      const r = request(url + path, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, 'content-length': Buffer.byteLength(body) } }, (res) => {
-        res.resume();
-        resolve(res.statusCode ?? 0);
+  const slowPost = (url: string, path: string, headers: Record<string, string>, body: string, beforeEnd: () => Promise<void>) =>
+    new Promise<{ status: number; text: string; headers: Record<string, unknown> }>((resolve, reject) => {
+      const r = request(url + path, { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), ...headers } }, (res) => {
+        let text = '';
+        res.on('data', (c: Buffer) => (text += c.toString()));
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, text, headers: res.headers }));
       });
       r.on('error', reject);
       r.write(body.slice(0, 5)); // valid headers and the start of the body: authentication has happened
       void beforeEnd().then(() => r.end(body.slice(5)), reject);
     });
 
-  it('answers 401 and leaves no orphaned registration, on the HTTP and MCP paths', async () => {
+  it('creates no registration on the HTTP path or on an initialized MCP session', async () => {
     let token = '';
     let end: () => void = () => {};
     const app = await startApp({
@@ -390,23 +391,60 @@ describe('house credential revoked while a request body is arriving', () => {
       houseBots: 1,
       botRunner: (o) => ((token = o.apiKey), new Promise<void>((r) => (end = r))),
     });
-    try {
-      await post(app.url + '/api/matches', { partner: 'bot' });
-      for (let i = 0; i < 50 && !token; i++) await sleep(20);
-      const endRun = async () => {
-        await sleep(150); // the server has read the headers and authenticated by now; the body is still outstanding
-        end();
-        for (let i = 0; i < 50 && app.house.principalForKey(token) !== null; i++) await sleep(20);
-      };
-      const reg = JSON.stringify({ display_name: 'Late' });
-      const st = await slowPost(app.url, '/api/agent/register_agent', token, reg, endRun); console.log('STATUS', st, app.agents.registrations, token.length); expect([st, app.agents.registrations]).toEqual([401, 0]);
-      expect(app.agents.registrations).toBe(0);
-      // MCP path: a fresh run, same race
+    const endRun = async () => {
+      await sleep(150); // the server has read the headers and authenticated by now; the body is still outstanding
+      end();
+      for (let i = 0; i < 50 && app.house.principalForKey(token) !== null; i++) await sleep(20);
+    };
+    const startRun = async () => {
       token = '';
       await post(app.url + '/api/matches', { partner: 'bot' });
       for (let i = 0; i < 50 && !token; i++) await sleep(20);
-      const rpc = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'register_agent', arguments: { display_name: 'Late' } } });
-      expect(await slowPost(app.url, '/mcp', token, rpc, endRun)).toBe(401);
+    };
+    try {
+      await startRun();
+      const http = await slowPost(app.url, '/api/agent/register_agent', { authorization: `Bearer ${token}` }, JSON.stringify({ display_name: 'Late' }), endRun);
+      expect(http.status).toBe(401);
+      expect(app.agents.registrations).toBe(0);
+
+      // MCP: a properly initialized session (real registration dispatch), then the same race on tools/call
+      await startRun();
+      const mcpHeaders = { authorization: `Bearer ${token}`, accept: 'application/json, text/event-stream' };
+      const init = await slowPost(
+        app.url,
+        '/mcp',
+        mcpHeaders,
+        JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } } }),
+        async () => {},
+      );
+      expect(init.status).toBe(200);
+      const sid = String(init.headers['mcp-session-id']);
+      const sessionHeaders = { ...mcpHeaders, 'mcp-session-id': sid, 'mcp-protocol-version': '2025-03-26' };
+      await slowPost(app.url, '/mcp', sessionHeaders, JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }), async () => {});
+      // Revoke the run right after the route's re-check passes (the 2nd credential lookup of this request) and before the
+      // SDK dispatches the tool call: only the registration itself can still refuse it.
+      const house = app.house as unknown as { principalForKey(k: string): string | null; runTokens: Map<string, string>; livePrincipals?: Set<string> };
+      const real = house.principalForKey.bind(house);
+      let lookups = 0;
+      house.principalForKey = (k: string) => {
+        const p = real(k);
+        if (p && ++lookups === 2) {
+          // what the end of the run does, synchronously: revoke the token and mark the principal not live
+          for (const [h, v] of house.runTokens) if (v === p) house.runTokens.delete(h);
+          house.livePrincipals?.delete(p);
+        }
+        return p;
+      };
+      const call = await slowPost(
+        app.url,
+        '/mcp',
+        sessionHeaders,
+        JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'register_agent', arguments: { display_name: 'Late' } } }),
+        async () => {},
+      );
+      expect(lookups).toBeGreaterThanOrEqual(2);
+      expect(call.text).toContain('unauthorized');
+      expect(call.text).not.toContain('agent_id');
       expect(app.agents.registrations).toBe(0);
     } finally {
       end();
