@@ -18,9 +18,11 @@ import {
   sanitizeLog,
   verifyReplay,
   selectTop,
+  orderGames,
   type Extracted,
   type ShowcaseManifest,
 } from '../src/server/showcase';
+import { manualEntries } from '../src/server/showcaseManual';
 
 const args = (k: string): string[] => process.argv.flatMap((a, i) => (a === `--${k}` && process.argv[i + 1] ? [process.argv[i + 1] as string] : []));
 const srcs = args('src').length ? args('src') : ['data/matches'];
@@ -31,6 +33,9 @@ if (!Number.isInteger(top) || top < 1 || top > 1000) {
   process.exit(2);
 }
 
+// Manual entries (showcase:add) are carried over untouched and never compete for the auto slots.
+const manual = manualEntries(out);
+const manualIds = new Set(manual.map((m) => m.matchId));
 const games: Extracted[] = [];
 const lines = new Map<string, ReturnType<typeof parseJsonl>>();
 let scanned = 0;
@@ -46,7 +51,7 @@ for (const src of srcs) {
     scanned++;
     const parsed = parseJsonl(readFileSync(join(resolve(src), name), 'utf8'));
     const g = extractGame(parsed, name.replace(/\.jsonl$/, ''));
-    if (!g || lines.has(g.matchId)) continue;
+    if (!g || lines.has(g.matchId) || manualIds.has(g.matchId)) continue;
     if (!verifyReplay(parsed)) {
       unreplayable++; // recorded by an older engine: replaying it would show a game that never happened
       console.warn(`skip ${g.matchId}: the current engine does not reproduce this log`);
@@ -67,11 +72,12 @@ const note = [
 const manifest: ShowcaseManifest = {
   version: MANIFEST_VERSION,
   selection: { method: SELECTION_METHOD, scanned, qualifying: games.length, wanted: top, note, unreplayable },
-  games: picks,
+  games: orderGames([...manual, ...picks]),
 };
 
-rmSync(join(out, 'matches'), { recursive: true, force: true });
+const keep = new Set(manual.map((m) => `${m.matchId}.jsonl`));
 mkdirSync(join(out, 'matches'), { recursive: true });
+for (const f of readdirSync(join(out, 'matches'))) if (!keep.has(f)) rmSync(join(out, 'matches', f), { recursive: true, force: true });
 for (const p of picks) {
   const body = sanitizeLog(lines.get(p.matchId) ?? []).map((l) => JSON.stringify(l)).join('\n') + '\n';
   writeFileSync(join(out, 'matches', `${p.matchId}.jsonl`), body);
@@ -79,4 +85,5 @@ for (const p of picks) {
 writeFileSync(join(out, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
 
 console.log(`scanned ${scanned} logs, ${games.length} qualifying, featuring ${picks.length}${note ? `\n${note}` : ''}`);
+if (manual.length) console.log(`kept ${manual.length} manual entr${manual.length === 1 ? 'y' : 'ies'} at the top`);
 picks.forEach((p, i) => console.log(`${String(i + 1).padStart(2)}. ${p.score.toFixed(1).padStart(5)}  ${p.matchId}  ${p.title}`));
