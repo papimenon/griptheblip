@@ -1,3 +1,4 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { PresetName } from '../shared/config';
 import type { Match } from './match';
 import type { MatchManager } from './matchManager';
@@ -10,14 +11,12 @@ export interface HouseOptions {
   maxBots: number;
   /** where the bot reaches this server's agent API (loopback), resolved once the server listens */
   baseUrl: () => string;
-  /** server-internal API key the bots authenticate with; never leaves the process */
-  apiKey: string;
   /** how long a quick-match player waits for a stranger before the house seats a bot (ms, default 30 s) */
   quickFallbackMs?: number;
   /** a bot still alone in an unstarted match after this long gives its seat up (ms, default 90 s) */
   lobbyTimeoutMs?: number;
-  /** called after every bot run ends with that run's own key, so the server can drop exactly the registrations that run made */
-  onBotDone?: (runKey: string) => void;
+  /** called after every bot run ends with that run's own principal, so the server can drop exactly the registrations that run made */
+  onBotDone?: (principal: string) => void;
   /** how often a quick-match lobby that is still waiting retries for a free bot (ms, default 2 s) */
   quickRetryMs?: number;
   /** display name the bots play under (default "House bot") */
@@ -38,7 +37,8 @@ const BOT_MAX_SECONDS = 660;
  */
 export class HouseService {
   private active = 0;
-  private runs = 0;
+  /** sha256(run token) -> that run's principal; an entry exists only while its run is playing */
+  private readonly runTokens = new Map<string, string>();
   /** at most one open quick-match lobby per difficulty */
   private readonly quick = new Map<PresetName, string>();
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
@@ -77,17 +77,22 @@ export class HouseService {
   seatBot(match: Match): boolean {
     if (!this.available) return false;
     this.active += 1;
-    const runKey = `${this.opts.apiKey}:${++this.runs}`; // every run is its own principal
+    // Every run gets its own random credential and principal, valid only while the run plays. Nothing is derived from a
+    // shared secret, so one run's credential says nothing about another's.
+    const token = randomBytes(24).toString('hex');
+    const principal = `house-run-${randomUUID()}`;
+    this.runTokens.set(sha(token), principal);
     const run = this.opts.run ?? defaultRunner;
     void Promise.resolve()
-      .then(() => run({ baseUrl: this.opts.baseUrl(), apiKey: runKey, name: this.name, code: match.joinCode, maxSeconds: BOT_MAX_SECONDS }))
+      .then(() => run({ baseUrl: this.opts.baseUrl(), apiKey: token, name: this.name, code: match.joinCode, maxSeconds: BOT_MAX_SECONDS }))
       .catch((e: unknown) => {
         if (!this.closed) this.opts.log?.(`[house] bot in match ${match.id} stopped: ${e instanceof Error ? e.message : String(e)}`);
       })
       .finally(() => {
         this.active -= 1;
+        this.runTokens.delete(sha(token)); // revoked the moment the run ends
         try {
-          this.opts.onBotDone?.(runKey);
+          this.opts.onBotDone?.(principal);
         } catch {
           /* cleanup is best effort */
         }
@@ -99,6 +104,11 @@ export class HouseService {
       for (const p of match.players) if (p.kind === 'agent' && p.via === 'http' && p.name === this.name) match.leave(p);
     });
     return true;
+  }
+
+  /** The principal a house-bot credential belongs to, or null if it was never issued or its run is over. */
+  principalForKey(key: string): string | null {
+    return this.runTokens.get(sha(key)) ?? null;
   }
 
   private later(ms: number, fn: () => void): void {
@@ -159,8 +169,11 @@ export class HouseService {
     for (const t of this.timers) clearTimeout(t);
     this.timers.clear();
     this.quick.clear();
+    this.runTokens.clear();
   }
 }
+
+const sha = (t: string): string => createHash('sha256').update(t).digest('hex');
 
 const defaultRunner: BotRunner = async (o) => {
   const { runBot } = await import('../../scripts/bot-agent');

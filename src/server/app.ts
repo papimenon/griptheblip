@@ -1,9 +1,8 @@
-import { randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { AgentService } from './agents';
 import { HouseService, type BotRunner } from './house';
-import { createHttpServer, principalOf } from './http';
+import { createHttpServer } from './http';
 import { McpHttpHandler } from './mcp';
 import { MatchManager, type ManagerOptions } from './matchManager';
 import { attachWebSocket } from './ws';
@@ -45,14 +44,11 @@ export async function startApp(opts: AppOptions): Promise<App> {
   const manager = new MatchManager(opts);
   const agents = new AgentService(manager, { maxPollsPerAgent: opts.maxPollsPerAgent, maxPollsGlobal: opts.maxPollsGlobal });
   const mcp = new McpHttpHandler(agents);
-  // House bots authenticate with a key that exists only inside this process.
-  const houseKey = randomBytes(24).toString('hex');
   let botBase = '';
   const house = new HouseService(manager, {
     maxBots: opts.houseBots ?? 0,
     baseUrl: () => botBase,
-    apiKey: houseKey,
-    onBotDone: (runKey) => agents.releasePrincipal(principalOf(runKey)),
+    onBotDone: (principal) => agents.releasePrincipal(principal),
     ...(opts.quickRetryMs !== undefined ? { quickRetryMs: opts.quickRetryMs } : {}),
     ...(opts.quickFallbackMs !== undefined ? { quickFallbackMs: opts.quickFallbackMs } : {}),
     ...(opts.houseLobbyTimeoutMs !== undefined ? { lobbyTimeoutMs: opts.houseLobbyTimeoutMs } : {}),
@@ -64,8 +60,7 @@ export async function startApp(opts: AppOptions): Promise<App> {
     agents,
     mcp,
     house,
-    houseKey,
-    apiKeys: [...opts.apiKeys, houseKey],
+    apiKeys: opts.apiKeys,
     publicDir: opts.publicDir,
     logDir: opts.logDir,
     showcaseDir: opts.showcaseDir ?? null,

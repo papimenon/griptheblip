@@ -19,8 +19,6 @@ export interface HttpDeps {
   mcp: McpHttpHandler;
   /** AI partners and the quick-match queue */
   house: HouseService;
-  /** secret base of the per-run keys house bots authenticate with */
-  houseKey?: string;
   /** if set, browser page requests on any other host are redirected here */
   canonicalHost?: string | null;
   /** static API keys accepted for the agent API and MCP endpoint */
@@ -70,24 +68,19 @@ export function principalOf(key: string): string {
  * Authenticate a request. Returns the caller's principal (a hash of the API key that matched)
  * or null. Agents are bound to the principal that registered them.
  */
-export function authenticate(req: IncomingMessage, keys: string[], runKeyBase?: string): string | null {
+export function authenticate(req: IncomingMessage, keys: string[], extra?: (key: string) => string | null): string | null {
   const h = req.headers['authorization'];
   const bearer = typeof h === 'string' && h.toLowerCase().startsWith('bearer ') ? h.slice(7).trim() : undefined;
   const x = req.headers['x-api-key'];
   const given = bearer ?? (typeof x === 'string' ? x : '');
   if (!given) return null;
   const g = digest(given);
-  // Per-run house keys: `<base>:<run>`. Each run is its own principal, so the house can release exactly that run's registrations.
-  if (runKeyBase) {
-    // The secret part is compared in constant time (over digests, so length-safe); the delimiter and run id are not secret.
-    const secretOk = timingSafeEqual(digest(given.slice(0, runKeyBase.length)), digest(runKeyBase));
-    if (secretOk && given[runKeyBase.length] === ':' && /^\d{1,12}$/.test(given.slice(runKeyBase.length + 1))) return principalOf(given);
-  }
   for (const k of keys) {
     const d = digest(k);
     if (timingSafeEqual(g, d)) return principalOf(k);
   }
-  return null;
+  // credentials the house issued to its bots: one random token per run, revoked when the run ends
+  return extra?.(given) ?? null;
 }
 
 function json(res: ServerResponse, status: number, body: unknown): void {
@@ -192,7 +185,7 @@ export function createHttpServer(deps: HttpDeps): Server {
     }
 
     if (path === '/mcp') {
-      const principal = authenticate(req, deps.apiKeys, deps.houseKey);
+      const principal = authenticate(req, deps.apiKeys, (k) => deps.house.principalForKey(k));
       if (!principal) return json(res, 401, { error: 'unauthorized' });
       const body = method === 'POST' ? await readBody(req) : undefined;
       return mcp.handle(req, res, body, principal);
@@ -305,7 +298,7 @@ export function createHttpServer(deps: HttpDeps): Server {
       if (!EXPORT_FORMATS.includes(format)) throw new ApiError(400, 'invalid_request', 'format must be one of ' + EXPORT_FORMATS.join(', '));
       const pid = req.headers['x-player-id'];
       const tok = req.headers['x-spectator-token'];
-      const hasCred = authenticate(req, deps.apiKeys, deps.houseKey) !== null;
+      const hasCred = authenticate(req, deps.apiKeys, (k) => deps.house.principalForKey(k)) !== null;
       const isParticipant = typeof pid === 'string' && m.participants.has(pid);
       const isSpectator = typeof tok === 'string' && tok.length > 0 && timingSafeEqual(digest(tok), digest(m.spectatorToken));
       if (!hasCred && !isParticipant && !isSpectator) {
@@ -325,7 +318,7 @@ export function createHttpServer(deps: HttpDeps): Server {
 
     const agentCall = /^\/api\/agent\/(\w+)$/.exec(path);
     if (agentCall && method === 'POST') {
-      const principal = authenticate(req, deps.apiKeys, deps.houseKey);
+      const principal = authenticate(req, deps.apiKeys, (k) => deps.house.principalForKey(k));
       if (!principal) throw new ApiError(401, 'unauthorized');
       const tool = agentCall[1] as string;
       if (!Object.prototype.hasOwnProperty.call(httpToolSchemas, tool)) throw new ApiError(404, 'unknown_tool');

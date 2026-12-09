@@ -314,13 +314,57 @@ describe('quick match when every bot is busy', () => {
   });
 });
 
-describe('house key authentication', () => {
-  it('accepts <base>:<digits> only, whatever the suffix or prefix looks like', () => {
+describe('house run credentials', () => {
+  const as = (token: string, tool: string, body: object) =>
+    (url: string) => fetch(`${url}/api/agent/${tool}`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
+
+  it('authenticate() takes configured keys first, then the resolver, and nothing else', () => {
     const req = (k: string) => ({ headers: { authorization: `Bearer ${k}` } }) as never;
-    const base = 'secret-base';
-    expect(authenticate(req(`${base}:7`), ['other'], base)).toBe(principalOf(`${base}:7`));
-    for (const bad of [base, `${base}:`, `${base}:x`, `${base}7`, `${base}:1234567890123`, `x${base}:7`, `${base.slice(0, -1)}:7`]) expect(authenticate(req(bad), ['other'], base)).toBeNull();
-    expect(authenticate(req('other'), ['other'], base)).toBe(principalOf('other'));
+    const resolve = (k: string) => (k === 'issued' ? 'run-principal' : null);
+    expect(authenticate(req('other'), ['other'], resolve)).toBe(principalOf('other'));
+    expect(authenticate(req('issued'), ['other'], resolve)).toBe('run-principal');
+    for (const bad of ['issued:1', 'issue', 'issued2', 'nope']) expect(authenticate(req(bad), ['other'], resolve)).toBeNull();
+    expect(authenticate(req('issued'), ['other'])).toBeNull();
+  });
+
+  it('one run\'s credential cannot act for another run; forged suffixes fail; a credential dies with its run', async () => {
+    const tokens: string[] = [];
+    const releases: (() => void)[] = [];
+    const agentIds: string[] = [];
+    const runner: BotRunner = async (o) => {
+      const idx = tokens.push(o.apiKey) - 1;
+      const r = await as(o.apiKey, 'register_agent', { display_name: `bot${idx}` })(app.url);
+      agentIds[idx] = ((await r.json()) as { agent_id: string }).agent_id;
+      await new Promise<void>((res) => releases.push(res));
+    };
+    const app: App = await startApp({ port: 0, apiKeys: [KEY], publicDir: publicDir(), houseBots: 2, botRunner: runner });
+    try {
+      const m1 = (await (await post(app.url + '/api/matches', { partner: 'bot' })).json()) as { joinCode: string };
+      const m2 = (await (await post(app.url + '/api/matches', { partner: 'bot' })).json()) as { joinCode: string };
+      for (let i = 0; i < 50 && agentIds.filter(Boolean).length < 2; i++) await sleep(20);
+      const [t1, t2] = tokens as [string, string];
+      expect(t1).not.toBe(t2);
+      expect(t1).not.toContain(t2);
+      // run 1's credential presented for run 2's agent: refused
+      const cross = await as(t1, 'join_match', { join_code: m2.joinCode, agent_id: agentIds[1] })(app.url);
+      expect(cross.status).toBe(401);
+      // each credential works for its own agent
+      expect((await as(t2, 'join_match', { join_code: m2.joinCode, agent_id: agentIds[1] })(app.url)).status).toBe(200);
+      // forged / unissued credentials
+      const bumped = t1.replace(/:\d+$/, ':2'); // what bumping a run counter in a derived key would give
+      for (const forged of [...(bumped === t1 ? [] : [bumped]), `${t1}:2`, `${t1}:1`, t1.slice(0, -1) + (t1.endsWith('a') ? 'b' : 'a'), 'unissued', '']) {
+        expect((await as(forged, 'join_match', { join_code: m1.joinCode, agent_id: agentIds[0] })(app.url)).status).toBe(401);
+      }
+      // end run 1: its credential stops working, run 2's keeps working
+      expect((await as(t1, 'observe', { match_id: 'nope', agent_id: agentIds[0] })(app.url)).status).not.toBe(401); // still valid while its run plays
+      releases[0]!();
+      await sleep(50);
+      expect((await as(t1, 'join_match', { join_code: m1.joinCode, agent_id: agentIds[0] })(app.url)).status).toBe(401);
+      expect((await as(t2, 'observe', { match_id: 'nope', agent_id: agentIds[1] })(app.url)).status).not.toBe(401);
+    } finally {
+      releases.forEach((r) => r());
+      await app.close();
+    }
   });
 });
 
@@ -329,14 +373,15 @@ describe('house bot registrations', () => {
     const manager = new MatchManager();
     const started: string[] = [];
     const done: string[] = [];
+    const principals = new Map<string, string>();
     let n = 0;
     const house = new HouseService(manager, {
       maxBots: 2,
       baseUrl: () => '',
-      apiKey: 'base',
       onBotDone: (k) => void done.push(k),
       run: async (o) => {
         started.push(o.apiKey);
+        principals.set(o.apiKey, house.principalForKey(o.apiKey) ?? '');
         if (n++ === 1) throw new Error('boom');
       },
       log: () => {},
@@ -345,8 +390,9 @@ describe('house bot registrations', () => {
     expect(house.seatBot(manager.create({}))).toBe(true);
     await sleep(30);
     expect(new Set(started).size).toBe(2);
-    expect(started.every((k) => k.startsWith('base:'))).toBe(true);
-    expect(done.sort()).toEqual([...started].sort());
+    expect(done.sort()).toEqual([...principals.values()].sort()); // exactly each run's own principal
+    expect(new Set(done).size).toBe(2);
+    expect(started.every((k) => house.principalForKey(k) === null)).toBe(true); // revoked once the runs ended
     expect(house.activeBots).toBe(0);
     house.close();
     manager.shutdown();
@@ -479,7 +525,7 @@ describe('quick-match lobbies that are empty, expired or reused', () => {
   it('a pending retry never seats a bot in a different match that reuses the code', async () => {
     const manager = new MatchManager();
     const seated: string[] = [];
-    const house = new HouseService(manager, { maxBots: 1, baseUrl: () => '', apiKey: 'k', quickFallbackMs: 20, quickRetryMs: 20, run: async (o) => void seated.push(o.code), log: () => {} });
+    const house = new HouseService(manager, { maxBots: 1, baseUrl: () => '', quickFallbackMs: 20, quickRetryMs: 20, run: async (o) => void seated.push(o.code), log: () => {} });
     const old = manager.create({});
     old.addParticipant({ id: 'h', name: 'Ada', kind: 'human', role: 'player', via: 'ws' });
     // the old lobby is gone from the manager, and a different match now answers to the same code
