@@ -78,12 +78,26 @@ export interface ShowcaseEntry {
   participants: Participant[];
   signals: Signals;
   excerpt: ChatMsg[];
+  /** added by an operator via showcase:add; always listed ahead of auto-selected entries */
+  manual?: boolean;
+  /** ISO time a manual entry was added (orders manual entries, newest first) */
+  addedAt?: string;
+  /** optional operator note on a manual entry */
+  note?: string;
 }
 
 export interface ShowcaseManifest {
   version: number;
   selection: { method: string; scanned: number; qualifying: number; wanted: number; note: string; unreplayable?: number };
   games: ShowcaseEntry[];
+}
+
+/** Manual entries first (newest `addedAt` first, id as tiebreak), then the rest in their existing order. */
+export function orderGames(games: readonly ShowcaseEntry[]): ShowcaseEntry[] {
+  const manual = games
+    .filter((g) => g.manual === true)
+    .sort((a, b) => (b.addedAt ?? '').localeCompare(a.addedAt ?? '') || a.matchId.localeCompare(b.matchId));
+  return [...manual, ...games.filter((g) => g.manual !== true)];
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -421,7 +435,7 @@ export class ShowcaseStore {
     try {
       const parsed = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')) as ShowcaseManifest;
       if (parsed && Array.isArray(parsed.games)) {
-        this.manifest = parsed;
+        this.manifest = { ...parsed, games: orderGames(parsed.games) };
         for (const g of parsed.games) if (typeof g.matchId === 'string' && /^[\w-]+$/.test(g.matchId)) this.ids.add(g.matchId);
       }
     } catch {

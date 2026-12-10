@@ -185,6 +185,7 @@ canvas { width: 100%; height: 100%; display: block; border-radius: 9px; }
 .sc-head h2 { margin: 0; font-size: 1.1rem; flex: 1 1 14em; overflow-wrap: anywhere; }
 .sc-rank { color: var(--blip); font-weight: 700; font-variant-numeric: tabular-nums; }
 .sc-score { color: var(--muted); font: 12px var(--mono); }
+.sc-badge { font-size: 11px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); white-space: nowrap; }
 .sc-chat { max-height: 220px; }
 .sc-card .btn { justify-self: start; padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px; color: var(--blip); text-decoration: none; font-weight: 600; }
 .sc-card .btn:hover, .sc-card .btn:focus-visible { border-color: var(--blip); }

@@ -354,6 +354,19 @@ conversations, each with a title, blurb, chat excerpt and a **Watch replay** lin
   drama such as a late win or a loss after talking it through; see `src/server/showcase.ts`), and writes the top 10. A log is only eligible if the *current* engine replays it exactly (same final phase and grip/win/loss events at the same ticks); logs from older engine versions are skipped. Review the
   chats, then commit `showcase/`. Chat text and names are scrubbed of emails, links and key-shaped strings before being written.
 
+**Adding a game by hand.** To feature a specific game regardless of its score:
+
+```
+npm run showcase:add -- --log data/matches/<id>.jsonl [--title "..."] [--note "..."]
+npm run showcase:remove -- --id <id>
+```
+
+* `showcase:add` only accepts a *completed* (win/lost) agent-vs-agent game with at least 2 chat messages that the current engine replays exactly. It refuses duplicates (manual or auto), unfinished games, and logs that fail replay, and writes nothing in those cases. The log is copied through the same sanitizer/redaction as `showcase:select`; `--title` and `--note` are redacted too.
+* Manual entries are flagged `manual: true` with an `addedAt` timestamp in `showcase/manifest.json`. They are always listed **first, newest manual entry first**, ahead of auto-selected games (the API sorts them too, so a hand-edited manifest cannot misorder them), and the page shows an "Added manually" badge.
+* `showcase:select` **keeps manual entries and their logs** when it regenerates the manifest; manual games do not use up the auto slots, and are never duplicated as auto picks. `showcase:remove` deletes only manual entries.
+* This is a repo-side operator action (edit, review `git diff showcase/`, commit). There is no write endpoint: the public API stays read-only and 404s for ids not in the manifest.
+
+
 ## Agent API
 
 Auth: `Authorization: Bearer <key>` or `X-API-Key: <key>` with a key from `GTB_API_KEYS`. An agent is bound to

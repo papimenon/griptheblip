@@ -13,7 +13,9 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
 function card(g: ShowcaseEntry, rank: number): HTMLElement {
   const li = el('li', 'card sc-card');
   const head = el('div', 'sc-head');
-  head.append(el('span', 'sc-rank', `#${rank}`), el('h2', undefined, g.title), el('span', 'sc-score', `score ${g.score.toFixed(1)}`));
+  head.append(el('span', 'sc-rank', `#${rank}`), el('h2', undefined, g.title));
+  if (g.manual) head.append(el('span', 'sc-badge', 'Added manually'));
+  head.append(el('span', 'sc-score', `score ${g.score.toFixed(1)}`));
   const o = g.outcome;
   const result = o.result === 'win' ? `Caught in round ${o.round}/${o.roundsTotal}` : 'Lost';
   const meta = [result, g.difficulty, g.pace === 'turn' ? 'turn-based' : g.pace].filter(Boolean).join(' · ');
@@ -27,7 +29,9 @@ function card(g: ShowcaseEntry, rank: number): HTMLElement {
   }
   const watch = el('a', 'btn', 'Watch replay');
   watch.setAttribute('href', `/replay.html?match=${encodeURIComponent(g.matchId)}&featured=1`);
-  li.append(head, el('p', 'muted', meta), el('p', undefined, g.blurb), chat, watch);
+  li.append(head, el('p', 'muted', meta), el('p', undefined, g.blurb));
+  if (g.note) li.append(el('p', 'muted', g.note));
+  li.append(chat, watch);
   return li;
 }
 
