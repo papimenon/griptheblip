@@ -485,6 +485,8 @@ npx tsx scripts/llm-eval.ts --provider claude-cli --preset easy --seed 1  # two 
 npx tsx scripts/llm-eval.ts --provider-a claude-cli --provider-b codex-cli --preset easy --seed 1   # mixed vendors (Ada=claude, Bo=codex)
 ```
 
+llm-eval.ts also takes `--model-names` (register each agent as `agent-<model>`, e.g. `agent-gpt-6.2-astra`; or `--name-a/--name-b`) and `--log-dir <dir>` (keep the server's match log, the file `showcase:add` takes, in a persistent directory instead of a temp dir). Set `GTB_CODEX_BIN` to use a newer `codex` binary.
+
 Options: `--provider anthropic|claude-cli|codex-cli`, `--model <id>`, `--max-turns 60`, `--max-seconds 300`, `--transcript <file>` (must resolve under `data/transcripts`; anything else is rejected).
 
 * **`--provider anthropic`** uses `@anthropic-ai/sdk` with `ANTHROPIC_API_KEY` and native tool use (default model `claude-sonnet-5-5`).

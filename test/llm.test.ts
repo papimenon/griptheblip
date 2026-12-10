@@ -5,7 +5,7 @@ import { join, resolve, sep } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startApp, type App } from '../src/server/app';
 import { NOT_ACCEPTED, sanitizePress, sanitizeSnapshot, type GameApi } from '../src/llm/gameApi';
-import { assertProviderAllowed, buildCliArgs, ClaudeCliModel, CODEX_RISK_MESSAGE, CodexCliModel, codexAllowed, createBackend, defaultCliRunner, extractJsonObject, pickProvider, toAnthropicMessages, type ModelBackend, type ModelTurn, type TurnRequest } from '../src/llm/model';
+import { assertProviderAllowed, buildCliArgs, ClaudeCliModel, CODEX_RISK_MESSAGE, CodexCliModel, codexAllowed, agentNameFor, createBackend, defaultCliRunner, extractJsonObject, pickProvider, toAnthropicMessages, type ModelBackend, type ModelTurn, type TurnRequest } from '../src/llm/model';
 import { buildChildEnv } from '../src/llm/cli';
 import { buildCodexArgs, CODEX_DENIED_READ_ROOTS, CODEX_DISABLED_FEATURES, CODEX_SYSTEM_LABEL, CODEX_TURN_LABEL, codexStdin, defaultCodexRunner, parseCodexOutput } from '../src/llm/codex';
 import { Pacer } from '../src/llm/pacer';
@@ -855,4 +855,15 @@ describe('codex-cli provider', () => {
     expect(m).toBeTruthy();
     expect(readFileSync(join(root, `data/transcripts/Bo-${m![1]}.log`), 'utf8').split('\n')[0]).toMatch(/speakers: Ada=claude-cli Bo=codex-cli; this file: Bo \(codex-cli\)/);
   }, 100_000);
+});
+
+describe('agent names from model ids', () => {
+  it('prefixes agent- and keeps the model id readable', () => {
+    expect(agentNameFor('gpt-6.2-astra')).toBe('agent-gpt-6.2-astra');
+    expect(agentNameFor('claude-opus-5-5')).toBe('agent-claude-opus-5-5');
+  });
+  it('replaces unsafe characters and stays within the 40-character registration limit', () => {
+    expect(agentNameFor('a b/c')).toBe('agent-a-b-c');
+    expect(agentNameFor('x'.repeat(100))).toHaveLength(40);
+  });
 });

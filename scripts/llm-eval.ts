@@ -5,15 +5,18 @@
  *   npx tsx scripts/llm-eval.ts [--provider claude-cli|codex-cli|anthropic] [--model id] [--preset easy] [--seed 1]
  *                               [--provider-a claude-cli --provider-b codex-cli] [--model-a id] [--model-b id]
  *                               [--max-turns 40] [--max-seconds 600] [--verbose]
+ *                               [--model-names | --name-a X --name-b Y] [--log-dir <persistent dir>]
+ * --model-names registers each agent as agent-<model> (e.g. agent-gpt-6.2-astra); --name-a/-b set names explicitly (default Ada/Bo).
+ * --log-dir keeps the server's match log (<match id>.jsonl, the file showcase:add takes) in that directory instead of a temp dir.
  * codex-cli needs --allow-codex-file-access (or GTB_ALLOW_CODEX_TOOLS=1); without it the run refuses before any match is created.
  * --provider-a/-b (and --model-a/-b) override --provider/--model per player (Ada = a, Bo = b), for a mixed-vendor pair.
  * Per-player transcripts go to data/transcripts/<name>-<code>.log; each starts with a header naming both speakers' vendors.
  */
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { startApp } from '../src/server/app';
-import { assertProviderAllowed, codexAllowed, createBackend, pickProvider } from '../src/llm/model';
+import { agentNameFor, assertProviderAllowed, codexAllowed, createBackend, pickProvider } from '../src/llm/model';
 import { runLlmPlayer, type PlayerResult } from '../src/llm/player';
 import { openTranscript, transcriptPath } from '../src/llm/transcript';
 
@@ -34,21 +37,28 @@ async function main(): Promise<void> {
     provider: pickProvider(has(`provider-${s}`) ? arg(`provider-${s}`, '') : baseProvider),
     model: has(`model-${s}`) ? arg(`model-${s}`, '') : baseModel,
   });
-  const sides = { Ada: side('a'), Bo: side('b') };
-  const label = (n: 'Ada' | 'Bo') => `${sides[n].provider}${sides[n].model ? `:${sides[n].model}` : ''}`;
-  const vendors = `Ada=${label('Ada')} Bo=${label('Bo')}`;
+  const sides = { a: side('a'), b: side('b') };
+  const names = {
+    a: has('name-a') ? arg('name-a', 'Ada') : has('model-names') ? agentNameFor(sides.a.model ?? sides.a.provider) : 'Ada',
+    b: has('name-b') ? arg('name-b', 'Bo') : has('model-names') ? agentNameFor(sides.b.model ?? sides.b.provider) : 'Bo',
+  };
+  if (names.a === names.b) throw new Error(`both players would be named ${names.a}; pass --name-a/--name-b`);
+  const label = (s: 'a' | 'b') => `${sides[s].provider}${sides[s].model ? `:${sides[s].model}` : ''}`;
+  const vendors = `${names.a}=${label('a')} ${names.b}=${label('b')}`;
   const allowCodex = codexAllowed(has('allow-codex-file-access'));
   for (const s of Object.values(sides)) assertProviderAllowed(s.provider, allowCodex); // refuse before starting a server or match
-  const logDir = mkdtempSync(join(tmpdir(), 'gtb-llm-eval-'));
+  const logDir = has('log-dir') ? resolve(arg('log-dir', '')) : mkdtempSync(join(tmpdir(), 'gtb-llm-eval-'));
+  mkdirSync(logDir, { recursive: true });
   const app = await startApp({ port: 0, apiKeys: ['eval-key'], publicDir: join(logDir, 'none'), logDir });
   const m = app.manager.create({ preset, seed });
-  console.log(`server ${app.url}; match ${m.id} pace=${m.pace} preset=${preset} seed=${seed}; ${vendors}`);
-  const mk = (name: 'Ada' | 'Bo'): Promise<PlayerResult> => {
+  console.log(`server ${app.url}; match ${m.id} pace=${m.pace} preset=${preset} seed=${seed}; ${vendors}; log dir ${logDir}`);
+  const mk = (s: 'a' | 'b'): Promise<PlayerResult> => {
+    const name = names[s];
     const transcript = openTranscript(transcriptPath(name, m.joinCode), undefined, verbose);
     try {
-      transcript(`# match ${m.joinCode} preset=${preset} seed=${seed}; speakers: ${vendors}; this file: ${name} (${label(name)})`);
+      transcript(`# match ${m.joinCode} preset=${preset} seed=${seed}; speakers: ${vendors}; this file: ${name} (${label(s)})`);
       return runLlmPlayer({
-      model: createBackend(sides[name].provider, sides[name].model, allowCodex),
+      model: createBackend(sides[s].provider, sides[s].model, allowCodex),
       name,
       baseUrl: app.url,
       apiKey: 'eval-key',
@@ -62,17 +72,18 @@ async function main(): Promise<void> {
       throw e;
     }
   };
-  const [a, b] = await Promise.all([mk('Ada'), mk('Bo')]);
+  const [a, b] = await Promise.all([mk('a'), mk('b')]);
   const log = (await (await fetch(`${app.url}/api/matches/${m.id}/log`)).json()) as { events: { k: string; at?: number; who?: string; name?: string; text?: string }[] };
   console.log('\n=== chat transcript (as the server logged it) ===');
   const nameOf = new Map(log.events.filter((x) => x.k === 'join' && x.who && x.name).map((x) => [x.who as string, x.name as string]));
   for (const e of log.events.filter((x) => x.k === 'chat')) {
     const n = nameOf.get(e.who ?? '');
-    console.log(`[${((e.at ?? 0) / 1000).toFixed(1)}s] ${n ?? e.who ?? '?'} (${n === 'Ada' || n === 'Bo' ? label(n) : '?'}): ${e.text}`);
+    console.log(`[${((e.at ?? 0) / 1000).toFixed(1)}s] ${n ?? e.who ?? '?'} (${n === names.a ? label('a') : n === names.b ? label('b') : '?'}): ${e.text}`);
   }
   console.log('\n=== results ===');
-  for (const r of [a, b]) console.log(`${r.name} (${label(r.name as 'Ada' | 'Bo')}): stopped=${r.stoppedBy} outcome=${r.outcome ?? 'n/a'} turns=${r.turns} presses=${r.presses} says=${r.says} wall=${(r.elapsedMs / 1000).toFixed(0)}s tokens=${r.inputTokens}/${r.outputTokens} cost=$${r.costUsd.toFixed(3)}`);
-  console.log(`transcripts: data/transcripts/Ada-${m.joinCode}.log, data/transcripts/Bo-${m.joinCode}.log`);
+  for (const [r, s] of [[a, 'a'], [b, 'b']] as const) console.log(`${r.name} (${label(s)}): stopped=${r.stoppedBy} outcome=${r.outcome ?? 'n/a'} turns=${r.turns} presses=${r.presses} says=${r.says} wall=${(r.elapsedMs / 1000).toFixed(0)}s tokens=${r.inputTokens}/${r.outputTokens} cost=$${r.costUsd.toFixed(3)}`);
+  console.log(`match log: ${join(logDir, `${m.id}.jsonl`)}`);
+  console.log(`transcripts: data/transcripts/${names.a}-${m.joinCode}.log, data/transcripts/${names.b}-${m.joinCode}.log`);
   await app.close();
 }
 
