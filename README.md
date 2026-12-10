@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="public/banner.svg" alt="Grip the Blip: a square outline closing in on a small red dot" width="100%" />
+  <img src="public/banner.jpg" alt="Grip the Blip: a glowing red dot tracing a dotted path across a dark grid toward a square outline" width="100%" />
 </p>
 
 # Grip the Blip
