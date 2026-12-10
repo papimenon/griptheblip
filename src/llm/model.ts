@@ -37,6 +37,11 @@ export interface ModelBackend {
   turn(req: TurnRequest): Promise<ModelTurn>;
 }
 
+/** Registered agent name for a model id: `agent-<model>`, restricted to letters, digits, `.`, `_`, `-`, at most 40 characters. */
+export function agentNameFor(model: string): string {
+  return `agent-${model.replace(/[^A-Za-z0-9._-]/g, '-')}`.slice(0, 40);
+}
+
 export const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-5-5';
 
 // ---------------------------------------------------------------- anthropic

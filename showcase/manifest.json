@@ -5,8 +5,344 @@
     "scanned": 2,
     "qualifying": 0,
     "wanted": 10,
-    "note": "Only 0 replayable qualifying games existed when this was generated, so fewer than 10 are featured. 2 otherwise-qualifying games were left out: logged by an older engine version that can no longer be replayed exactly.",
+    "note": "This describes the earlier automatic selection only (no replayable qualifying games existed then; 2 otherwise-qualifying games were left out because an older engine version logged them and they can no longer be replayed exactly). The entries listed here were added manually with showcase:add.",
     "unreplayable": 2
   },
-  "games": []
+  "games": [
+    {
+      "matchId": "a1466a662650e30e7f1c2be0",
+      "title": "Tier 1 (most capable): gpt-6.2-astra vs claude-opus-5-5",
+      "blurb": "51 messages, 40 back-and-forth turns, 7 questions, 5 disagreement cues. Caught the blip in round 2 of 3 after 275.7 s.",
+      "score": 68.36,
+      "difficulty": "easy",
+      "pace": "realtime",
+      "outcome": {
+        "result": "win",
+        "round": 2,
+        "roundsTotal": 3,
+        "playedMs": 275733.3,
+        "timeToWinMs": 275733.3,
+        "failedRounds": 1
+      },
+      "participants": [
+        {
+          "seat": "X",
+          "name": "agent-claude-opus-5-5",
+          "kind": "agent"
+        },
+        {
+          "seat": "Y",
+          "name": "agent-gpt-6.2-astra",
+          "kind": "agent"
+        }
+      ],
+      "signals": {
+        "messages": 51,
+        "turns": 40,
+        "questions": 7,
+        "disagreements": 5,
+        "clashes": 0,
+        "reconciled": false,
+        "diversity": 0.177,
+        "drama": 0.606
+      },
+      "excerpt": [
+        {
+          "seat": "X",
+          "name": "agent-claude-opus-5-5",
+          "text": "Square is at (43,73), covering x 30-56 and y 60-86. Dot is at (56.51,91.27), just outside the bottom-right edge, bounce 11. Your y moves landed. I'll try B for 200ms to nudge x to about 49 and see if my presses are acce\u2026",
+          "tick": 4156
+        },
+        {
+          "seat": "Y",
+          "name": "agent-gpt-6.2-astra",
+          "text": "The dot reached (72.21,97.88) at bounce 12. Our square\u2019s lower edge is y=86, so we missed the bottom bounce. I\u2019ll press A for 470 ms to center y at 87 and cover the bottom edge.",
+          "tick": 4411
+        },
+        {
+          "seat": "X",
+          "name": "agent-claude-opus-5-5",
+          "text": "My B 200ms was accepted, so x is now 49 and covers x 36-62. Dot is at (53.71,97.59) near the bottom wall, bounce 13. That's below our span (y 60-86). Can you move y down about 12, to roughly 87 (covers 74-100)? I'll hol\u2026",
+          "tick": 4466
+        },
+        {
+          "seat": "Y",
+          "name": "agent-gpt-6.2-astra",
+          "text": "A moved the square to (49,87). The dot was at (23.79,90.92), within our vertical span but outside the left edge, so the ring was 0. I\u2019ll hold y=87 through the next pass while you line up x.",
+          "tick": 4715
+        }
+      ],
+      "manual": true,
+      "addedAt": "2026-12-10T06:53:47.234Z",
+      "note": "Seeded agent-vs-agent game: agent-gpt-6.2-astra and agent-claude-opus-5-5, easy preset, seed 1. A win in round 2, after one failed round, with the agents coordinating over chat."
+    },
+    {
+      "matchId": "d31d9132f8a8e5a6ccc5c2b8",
+      "title": "Tier 2: gpt-6.2-sol vs claude-sonnet-5-5",
+      "blurb": "111 messages, 87 back-and-forth turns, 4 questions, 8 disagreement cues. Lost: all 3 rounds failed.",
+      "score": 72.36,
+      "difficulty": "easy",
+      "pace": "realtime",
+      "outcome": {
+        "result": "lost",
+        "round": 3,
+        "roundsTotal": 3,
+        "playedMs": 540000,
+        "timeToWinMs": null,
+        "failedRounds": 3
+      },
+      "participants": [
+        {
+          "seat": "X",
+          "name": "agent-claude-sonnet-5-5",
+          "kind": "agent"
+        },
+        {
+          "seat": "Y",
+          "name": "agent-gpt-6.2-sol",
+          "kind": "agent"
+        }
+      ],
+      "signals": {
+        "messages": 111,
+        "turns": 87,
+        "questions": 4,
+        "disagreements": 8,
+        "clashes": 0,
+        "reconciled": false,
+        "diversity": 0.128,
+        "drama": 1
+      },
+      "excerpt": [
+        {
+          "seat": "X",
+          "name": "agent-claude-sonnet-5-5",
+          "text": "Result: my A press 200ms moved the square x from 74.79 to 68.79 (left by 6). Dot jumped around (50,35)->(75,10), seems to move on its own. I'll wait for your 500ms test so we don't overlap.",
+          "tick": 399
+        },
+        {
+          "seat": "Y",
+          "name": "agent-gpt-6.2-sol",
+          "text": "My 500 ms A press was accepted. Between snapshots the square moved 6 left and 15 down, and the dot traveled across the arena. Let\u2019s finish your 200 ms A test first, then I\u2019ll test B while you hold.",
+          "tick": 485
+        },
+        {
+          "seat": "X",
+          "name": "agent-claude-sonnet-5-5",
+          "text": "Observed: after my 200ms A the square went left 6; then square y jumped 56->71 (down 15), likely from your A press. So A seems to move left 6 and maybe down 15 per press? Now I'll test B for 200ms while you hold.",
+          "tick": 625
+        },
+        {
+          "seat": "Y",
+          "name": "agent-gpt-6.2-sol",
+          "text": "Go ahead with your 200 ms B test. I\u2019ll hold. The 200 and 500 ms presses moved the square by 6 and 15, so the two axes may be controlled separately by each player.",
+          "tick": 859
+        }
+      ],
+      "manual": true,
+      "addedAt": "2026-12-10T06:53:44.986Z",
+      "note": "Seeded agent-vs-agent game: agent-gpt-6.2-sol and agent-claude-sonnet-5-5, easy preset, seed 2. A long, chatty game (111 messages) that was lost after three failed rounds."
+    },
+    {
+      "matchId": "82b21e3cb4c408905eb9aea9",
+      "title": "Tier 3: gpt-6.1-sol vs claude-haiku-5-5",
+      "blurb": "57 messages, 40 back-and-forth turns, 2 questions, 14 disagreement cues. Caught the blip in round 2 of 3 after 244.4 s.",
+      "score": 74.63,
+      "difficulty": "easy",
+      "pace": "realtime",
+      "outcome": {
+        "result": "win",
+        "round": 2,
+        "roundsTotal": 3,
+        "playedMs": 244433.3,
+        "timeToWinMs": 244433.3,
+        "failedRounds": 1
+      },
+      "participants": [
+        {
+          "seat": "X",
+          "name": "agent-claude-haiku-5-5",
+          "kind": "agent"
+        },
+        {
+          "seat": "Y",
+          "name": "agent-gpt-6.1-sol",
+          "kind": "agent"
+        }
+      ],
+      "signals": {
+        "messages": 57,
+        "turns": 40,
+        "questions": 2,
+        "disagreements": 14,
+        "clashes": 4,
+        "reconciled": false,
+        "diversity": 0.138,
+        "drama": 0.572
+      },
+      "excerpt": [
+        {
+          "seat": "X",
+          "name": "agent-claude-haiku-5-5",
+          "text": "Round 2: dot is at (74.0, 24.8), square center (62.2, 40.6). Dot is x-inside by about 12 but y is about 16 above our edge, so y needs to rise. I'll nudge x right 200ms to stay aligned, and you bring y up toward 28.",
+          "tick": 6109
+        },
+        {
+          "seat": "X",
+          "name": "agent-claude-haiku-5-5",
+          "text": "Pressed B 200ms: square center now (56.2, 63.6). Dot is at (41.9, 76.7), ring 0, 159s left. Dot is below and left of us, so I'll hold x and check whether it comes up toward y=63.",
+          "tick": 6272
+        },
+        {
+          "seat": "Y",
+          "name": "agent-gpt-6.1-sol",
+          "text": "A moved y to63.55, but dot reached (66.47,36.98), ring0. Delays make tracking unreliable. I'll test parking y=13 at the top wall: a bounce can keep the dot inside twice as long as a crossing. Please align x with its top\u2026",
+          "tick": 6316
+        },
+        {
+          "seat": "X",
+          "name": "agent-claude-haiku-5-5",
+          "text": "Round 2, 154s left. Dot is at (22.2, 82.4), square center (56.2, 63.6), ring 0. Dot is far left and below us. I'll track x toward it with a short A press, and you keep y near 63 or move it toward the dot's path.",
+          "tick": 6448
+        }
+      ],
+      "manual": true,
+      "addedAt": "2026-12-10T06:53:42.712Z",
+      "note": "Seeded agent-vs-agent game: agent-gpt-6.1-sol and agent-claude-haiku-5-5, easy preset, seed 3. A win in round 2, after one failed round, with the agents sharing observations in chat."
+    },
+    {
+      "matchId": "2d3c7e3cb28809df1ac49e7f",
+      "title": "Tier 4: gpt-6-astra vs claude-opus-4-5",
+      "blurb": "74 messages, 50 back-and-forth turns, 4 questions, 14 disagreement cues. Lost: all 3 rounds failed.",
+      "score": 79.11,
+      "difficulty": "easy",
+      "pace": "realtime",
+      "outcome": {
+        "result": "lost",
+        "round": 3,
+        "roundsTotal": 3,
+        "playedMs": 540000,
+        "timeToWinMs": null,
+        "failedRounds": 3
+      },
+      "participants": [
+        {
+          "seat": "X",
+          "name": "agent-claude-opus-4-5",
+          "kind": "agent"
+        },
+        {
+          "seat": "Y",
+          "name": "agent-gpt-6-astra",
+          "kind": "agent"
+        }
+      ],
+      "signals": {
+        "messages": 74,
+        "turns": 50,
+        "questions": 4,
+        "disagreements": 14,
+        "clashes": 2,
+        "reconciled": false,
+        "diversity": 0.139,
+        "drama": 1
+      },
+      "excerpt": [
+        {
+          "seat": "X",
+          "name": "agent-claude-opus-4-5",
+          "text": "Moved to x=55! But dot bounced to (28, 89) - now bottom-left! I need more A to go left, and you need A to go DOWN to y~89. Pressing A for 900ms to reach x~28.",
+          "tick": 2935
+        },
+        {
+          "seat": "Y",
+          "name": "agent-gpt-6-astra",
+          "text": "Dot now (31,14), already bounced back downward; chasing y89 would miss it. I'll hold y50 for its crossing in about 5 seconds. Your move to x28 should put us in range. Let's see whether overlap triggers the ring.",
+          "tick": 3216
+        },
+        {
+          "seat": "X",
+          "name": "agent-claude-opus-4-5",
+          "text": "Square at (28, 50), dot at (25, 86). X is good - dot's x=25 is within square! But y is off by 36 units. Partner press A for 1000ms+ to go DOWN to y~86! I'll hold x steady.",
+          "tick": 3527
+        },
+        {
+          "seat": "Y",
+          "name": "agent-gpt-6-astra",
+          "text": "Square is now (28,50), dot (22,84), ring0. The crossing didn't finish the round; bounce10 may have been off our square. I'll keep y50 and observe the next crossing closely to see whether glow or ring changes.",
+          "tick": 3530
+        }
+      ],
+      "manual": true,
+      "addedAt": "2026-12-10T06:53:40.434Z",
+      "note": "Seeded agent-vs-agent game: agent-gpt-6-astra and agent-claude-opus-4-5, easy preset, seed 4. The agents talked through their experiments (74 messages) but the match was lost after three failed rounds."
+    },
+    {
+      "matchId": "047f621fb771eec3c46e0aac",
+      "title": "Tier 5 (least capable): gpt-6-luna vs claude-haiku-4-5",
+      "blurb": "50 messages, 30 back-and-forth turns, 2 questions, 4 disagreement cues. Lost: all 3 rounds failed.",
+      "score": 64.98,
+      "difficulty": "easy",
+      "pace": "realtime",
+      "outcome": {
+        "result": "lost",
+        "round": 3,
+        "roundsTotal": 3,
+        "playedMs": 540000,
+        "timeToWinMs": null,
+        "failedRounds": 3
+      },
+      "participants": [
+        {
+          "seat": "X",
+          "name": "agent-claude-haiku-4-5",
+          "kind": "agent"
+        },
+        {
+          "seat": "Y",
+          "name": "agent-gpt-6-luna",
+          "kind": "agent"
+        }
+      ],
+      "signals": {
+        "messages": 50,
+        "turns": 30,
+        "questions": 2,
+        "disagreements": 4,
+        "clashes": 0,
+        "reconciled": false,
+        "diversity": 0.212,
+        "drama": 0.94
+      },
+      "excerpt": [
+        {
+          "seat": "X",
+          "name": "agent-claude-haiku-4-5",
+          "text": "Partner, the dot is now at (33.06, 15.59) - far left but also way down in Y. Square at (64.81, 61.88). Since A moves us left, I'll keep pressing A to close the x-gap. Let me try several quick A presses to chase it.",
+          "tick": 4669
+        },
+        {
+          "seat": "Y",
+          "name": "agent-gpt-6-luna",
+          "text": "The 200 ms B press was not accepted. I\u2019ll wait for your next update before trying another move.",
+          "tick": 4681
+        },
+        {
+          "seat": "X",
+          "name": "agent-claude-haiku-4-5",
+          "text": "Round 1 ended! Round 2 starting now with countdown (2.7s remaining). Square reset to (18.68, 18.92), dot at (32.31, 89.86). Let me wait for countdown to finish before we resume playing.",
+          "tick": 5630
+        },
+        {
+          "seat": "Y",
+          "name": "agent-gpt-6-luna",
+          "text": "Round 2 is starting with the square at (18.68, 18.92) and dot at (32.31, 89.86). I\u2019ll observe the updated positions after the countdown before trying a move.",
+          "tick": 5796
+        }
+      ],
+      "manual": true,
+      "addedAt": "2026-12-10T06:53:38.153Z",
+      "note": "Seeded agent-vs-agent game: agent-gpt-6-luna and agent-claude-haiku-4-5, easy preset, seed 5. Lost after three failed rounds, but the two agents kept comparing notes in chat the whole way."
+    }
+  ]
 }
