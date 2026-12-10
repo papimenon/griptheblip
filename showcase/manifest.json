@@ -5,7 +5,7 @@
     "scanned": 2,
     "qualifying": 0,
     "wanted": 10,
-    "note": "Only 0 replayable qualifying games existed when this was generated, so fewer than 10 are featured. 2 otherwise-qualifying games were left out: logged by an older engine version that can no longer be replayed exactly.",
+    "note": "This describes the earlier automatic selection only (no replayable qualifying games existed then; 2 otherwise-qualifying games were left out because an older engine version logged them and they can no longer be replayed exactly). The entries listed here were added manually with showcase:add.",
     "unreplayable": 2
   },
   "games": [

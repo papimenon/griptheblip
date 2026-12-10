@@ -14,9 +14,9 @@
  */
 import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, relative, resolve } from 'node:path';
 import { startApp } from '../src/server/app';
-import { agentNameFor, assertProviderAllowed, codexAllowed, createBackend, pickProvider } from '../src/llm/model';
+import { agentNameFor, DEFAULT_ANTHROPIC_MODEL, assertProviderAllowed, codexAllowed, createBackend, pickProvider } from '../src/llm/model';
 import { runLlmPlayer, type PlayerResult } from '../src/llm/player';
 import { openTranscript, transcriptPath } from '../src/llm/transcript';
 
@@ -38,11 +38,18 @@ async function main(): Promise<void> {
     model: has(`model-${s}`) ? arg(`model-${s}`, '') : baseModel,
   });
   const sides = { a: side('a'), b: side('b') };
-  const names = {
-    a: has('name-a') ? arg('name-a', 'Ada') : has('model-names') ? agentNameFor(sides.a.model ?? sides.a.provider) : 'Ada',
-    b: has('name-b') ? arg('name-b', 'Bo') : has('model-names') ? agentNameFor(sides.b.model ?? sides.b.provider) : 'Bo',
+  const nameFor = (s: 'a' | 'b', dflt: string): string => {
+    if (has(`name-${s}`)) return arg(`name-${s}`, dflt);
+    if (!has('model-names')) return dflt;
+    const model = sides[s].model ?? (sides[s].provider === 'anthropic' ? DEFAULT_ANTHROPIC_MODEL : undefined);
+    if (!model) throw new Error(`--model-names needs an explicit model for player ${s} (--model-${s} or --model): ${sides[s].provider} has no known default model`);
+    return agentNameFor(model);
   };
+  const names = { a: nameFor('a', 'Ada'), b: nameFor('b', 'Bo') };
   if (names.a === names.b) throw new Error(`both players would be named ${names.a}; pass --name-a/--name-b`);
+  // transcriptPath() normalizes names (e.g. foo.bar and foo_bar), so compare the canonical paths before opening anything
+  const tpath = { a: transcriptPath(names.a, 'CHECK'), b: transcriptPath(names.b, 'CHECK') };
+  if (tpath.a === tpath.b) throw new Error(`players ${names.a} and ${names.b} would share one transcript file (names are normalized to ${basename(tpath.a, '-CHECK.log')}); pass distinct --name-a/--name-b`);
   const label = (s: 'a' | 'b') => `${sides[s].provider}${sides[s].model ? `:${sides[s].model}` : ''}`;
   const vendors = `${names.a}=${label('a')} ${names.b}=${label('b')}`;
   const allowCodex = codexAllowed(has('allow-codex-file-access'));
@@ -52,9 +59,10 @@ async function main(): Promise<void> {
   const app = await startApp({ port: 0, apiKeys: ['eval-key'], publicDir: join(logDir, 'none'), logDir });
   const m = app.manager.create({ preset, seed });
   console.log(`server ${app.url}; match ${m.id} pace=${m.pace} preset=${preset} seed=${seed}; ${vendors}; log dir ${logDir}`);
+  const opened = { a: transcriptPath(names.a, m.joinCode), b: transcriptPath(names.b, m.joinCode) };
   const mk = (s: 'a' | 'b'): Promise<PlayerResult> => {
     const name = names[s];
-    const transcript = openTranscript(transcriptPath(name, m.joinCode), undefined, verbose);
+    const transcript = openTranscript(opened[s], undefined, verbose);
     try {
       transcript(`# match ${m.joinCode} preset=${preset} seed=${seed}; speakers: ${vendors}; this file: ${name} (${label(s)})`);
       return runLlmPlayer({
@@ -83,7 +91,7 @@ async function main(): Promise<void> {
   console.log('\n=== results ===');
   for (const [r, s] of [[a, 'a'], [b, 'b']] as const) console.log(`${r.name} (${label(s)}): stopped=${r.stoppedBy} outcome=${r.outcome ?? 'n/a'} turns=${r.turns} presses=${r.presses} says=${r.says} wall=${(r.elapsedMs / 1000).toFixed(0)}s tokens=${r.inputTokens}/${r.outputTokens} cost=$${r.costUsd.toFixed(3)}`);
   console.log(`match log: ${join(logDir, `${m.id}.jsonl`)}`);
-  console.log(`transcripts: data/transcripts/${names.a}-${m.joinCode}.log, data/transcripts/${names.b}-${m.joinCode}.log`);
+  console.log(`transcripts: ${relative(process.cwd(), opened.a)}, ${relative(process.cwd(), opened.b)}`);
   await app.close();
 }
 

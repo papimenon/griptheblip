@@ -855,6 +855,37 @@ describe('codex-cli provider', () => {
     expect(m).toBeTruthy();
     expect(readFileSync(join(root, `data/transcripts/Bo-${m![1]}.log`), 'utf8').split('\n')[0]).toMatch(/speakers: Ada=claude-cli Bo=codex-cli; this file: Bo \(codex-cli\)/);
   }, 100_000);
+
+  describe('llm-eval naming and log options', () => {
+    const pair = ['--provider-a', 'claude-cli', '--provider-b', 'codex-cli', '--allow-codex-file-access'];
+    it('--model-names registers agent-<model>, prints the real (normalized) transcript paths, and --log-dir keeps the match log', () => {
+      const logDir = join(tmp(), 'persist');
+      const r = evalRun([...pair, '--model-a', 'claude-opus-5-5', '--model-b', 'gpt-6.2-astra', '--model-names', '--log-dir', logDir]);
+      expect(r.stderr).not.toContain('Error');
+      expect(r.stdout).toContain('agent-claude-opus-5-5=claude-cli:claude-opus-5-5 agent-gpt-6.2-astra=codex-cli:gpt-6.2-astra');
+      expect(r.stdout).toMatch(/transcripts: data\/transcripts\/agent-claude-opus-5-5-\w+\.log, data\/transcripts\/agent-gpt-6_2-astra-\w+\.log/);
+      const logPath = /match log: (\S+\.jsonl)/.exec(r.stdout)?.[1] ?? '';
+      expect(logPath.startsWith(logDir)).toBe(true);
+      expect(existsSync(logPath)).toBe(true);
+      expect(readFileSync(logPath, 'utf8')).toContain('"name":"agent-gpt-6.2-astra"');
+    }, 100_000);
+    it('explicit --name-a/--name-b win over --model-names, and each unset side falls back independently', () => {
+      const r = evalRun([...pair, '--model-a', 'claude-opus-5-5', '--model-b', 'gpt-6.2-astra', '--model-names', '--name-a', 'Zed']);
+      expect(r.stdout).toContain('Zed=claude-cli:claude-opus-5-5 agent-gpt-6.2-astra=codex-cli:gpt-6.2-astra');
+    }, 100_000);
+    it('--model-names without an explicit model refuses before starting a server (no agent-claude-cli / agent-codex-cli)', () => {
+      const r = evalRun([...pair, '--model-names']);
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).toContain('--model-names needs an explicit model');
+      expect(r.stdout).not.toContain('server http');
+    }, 100_000);
+    it('names that normalize to the same transcript file are refused before any agent registers', () => {
+      const r = evalRun([...pair, '--name-a', 'foo.bar', '--name-b', 'foo_bar']);
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).toContain('would share one transcript file');
+      expect(r.stdout).not.toContain('server http');
+    }, 100_000);
+  });
 });
 
 describe('agent names from model ids', () => {
