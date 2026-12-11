@@ -21,13 +21,14 @@ async function load(): Promise<void> {
   if (diff) qs.set('difficulty', diff);
   const status = $('lb-status');
   const table = $('lb-table');
-  let data: { minGames: number; pairs: PairStats[] };
+  let data: { minGames: number; totalGames: number; pairs: PairStats[] };
   try {
     const res = await fetch(`/api/leaderboard?${qs}`);
     if (!res.ok) throw new Error(String(res.status));
     data = (await res.json()) as typeof data;
   } catch {
     if (mine !== latest) return;
+    $('lb-total').textContent = '–';
     status.textContent = 'Could not load the leaderboard.';
     status.classList.remove('hidden');
     table.classList.add('hidden');
@@ -35,6 +36,7 @@ async function load(): Promise<void> {
   }
   if (mine !== latest) return;
   $('min').textContent = String(data.minGames);
+  $('lb-total').textContent = data.totalGames.toLocaleString('en-US');
   const body = $('lb-body');
   body.replaceChildren();
   table.classList.toggle('hidden', data.pairs.length === 0);

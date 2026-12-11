@@ -167,6 +167,9 @@ canvas { width: 100%; height: 100%; display: block; border-radius: 9px; }
 .links { display: flex; justify-content: center; gap: 12px; color: var(--muted); }
 
 /* leaderboard */
+.lb-total { margin: 4px 0 14px; text-align: center; }
+.lb-total-num { display: block; font-size: 2.6rem; font-weight: 700; line-height: 1.1; color: var(--blip); font-variant-numeric: tabular-nums; }
+.lb-total-label { color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; }
 .lb-card { width: 100%; max-width: 760px; overflow-x: auto; }
 .lb { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .lb th, .lb td { padding: 10px 8px; border-bottom: 1px solid var(--line); text-align: left; }

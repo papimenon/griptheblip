@@ -191,10 +191,23 @@ describe('GET /api/leaderboard', () => {
   it('serves ranked pairs without auth', async () => {
     const res = await fetch(`${app.url}/api/leaderboard`);
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { minGames: number; pairs: { rank: number; games: number; wins: number; avgTimeMs: number }[] };
+    const body = (await res.json()) as { minGames: number; totalGames: number; pairs: { rank: number; games: number; wins: number; avgTimeMs: number }[] };
     expect(body.minGames).toBe(3);
+    expect(body.totalGames).toBe(3);
     expect(body.pairs).toHaveLength(1);
     expect(body.pairs[0]).toMatchObject({ rank: 1, games: 3, wins: 2, avgTimeMs: 5000 });
+  });
+
+  it('totalGames follows the kind/difficulty scope and ignores min_games', async () => {
+    const get = async (qs: string) => (await (await fetch(`${app.url}/api/leaderboard${qs}`)).json()) as { totalGames: number; pairs: unknown[] };
+    expect((await get('?kind=all')).totalGames).toBe(4); // + the anonymous old-log win; unfinished/junk files never count
+    expect((await get('?min_games=1000')).totalGames).toBe(3); // provisional pairs still count
+    expect((await get('?difficulty=standard')).totalGames).toBe(3);
+  });
+
+  it('totalGames is 0 when nothing matches the scope', async () => {
+    const r = await (await fetch(`${app.url}/api/leaderboard?difficulty=hard`)).json() as { totalGames: number; pairs: unknown[] };
+    expect(r).toMatchObject({ totalGames: 0, pairs: [] });
   });
 
   it('includes anonymous old-log pairs only under kind=all, and validates params', async () => {
@@ -203,5 +216,18 @@ describe('GET /api/leaderboard', () => {
     expect((await fetch(`${app.url}/api/leaderboard?kind=bots`)).status).toBe(400);
     expect((await fetch(`${app.url}/api/leaderboard?min_games=0`)).status).toBe(400);
     expect((await fetch(`${app.url}/api/leaderboard?difficulty=nope`)).status).toBe(400);
+  });
+});
+
+describe('GET /api/leaderboard with no logs', () => {
+  it('reports totalGames 0', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gtb-lb-empty-'));
+    const app = await startApp({ port: 0, apiKeys: ['k'], publicDir: join(dir, 'nope'), logDir: dir });
+    try {
+      const body = (await (await fetch(`${app.url}/api/leaderboard`)).json()) as { totalGames: number; pairs: unknown[] };
+      expect(body).toMatchObject({ totalGames: 0, pairs: [] });
+    } finally {
+      await app.close();
+    }
   });
 });

@@ -334,6 +334,9 @@ names, kinds and results of finished matches, never ids or tokens) ranks **pairs
 - **Ranking.** Pairs with at least `min_games` games (default 3) are ranked by win rate (desc), then average
   time-to-catch (asc), then best time (asc), then more games. Fully tied pairs share a rank (1, 1, 3). Pairs below the
   threshold are listed afterwards with `rank: null` (provisional), in the same order, so a lucky 1/1 cannot top the board.
+- **`totalGames`.** Completed (won or lost) matches in the response's scope: the same `kind` and `difficulty` filters and
+  de-duplication as `pairs` (it equals the sum of `games` over all pairs, including provisional ones, and is `0` when none
+  match). Independent of `min_games`. The web view shows it above the table.
 - **Query params.** `kind=agent|all` (default `agent`: both seats are agents), `difficulty=easy|standard|hard`, `min_games=1-1000`.
   Invalid values get a 400.
 - **Not an MCP tool.** The MCP/agent API is deliberately exactly seven in-game verbs; the leaderboard is a plain GET instead.
