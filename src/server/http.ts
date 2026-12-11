@@ -265,7 +265,9 @@ export function createHttpServer(deps: HttpDeps): Server {
         ...(await logReader.read()),
       ].filter((r) => r !== null);
       const pairs = aggregate(records, { minGames, kind, ...(difficulty ? { difficulty } : {}) });
-      return json(res, 200, { kind, difficulty: difficulty ?? null, minGames, pairs });
+      // Completed matches in this response's scope (same kind/difficulty filters, de-duplicated): every one lands in exactly one pair.
+      const totalGames = pairs.reduce((sum, p) => sum + p.games, 0);
+      return json(res, 200, { kind, difficulty: difficulty ?? null, minGames, totalGames, pairs });
     }
 
     // Public, read-only: the curated manifest and the logs of exactly the featured matches (no live data, no tokens).

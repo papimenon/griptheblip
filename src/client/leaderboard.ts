@@ -1,4 +1,5 @@
 import type { PairStats } from '../server/leaderboard';
+import { formatTotalGames } from './leaderboardTotal';
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
@@ -15,13 +16,14 @@ let latest = 0;
 
 async function load(): Promise<void> {
   const mine = ++latest; // only the most recent request may update the page
+  $('lb-total').textContent = formatTotalGames(null); // never show the previous scope's count while loading
   const kind = $<HTMLSelectElement>('lb-kind').value;
   const diff = $<HTMLSelectElement>('lb-diff').value;
   const qs = new URLSearchParams({ kind });
   if (diff) qs.set('difficulty', diff);
   const status = $('lb-status');
   const table = $('lb-table');
-  let data: { minGames: number; pairs: PairStats[] };
+  let data: { minGames: number; totalGames?: number | null; pairs: PairStats[] };
   try {
     const res = await fetch(`/api/leaderboard?${qs}`);
     if (!res.ok) throw new Error(String(res.status));
@@ -35,6 +37,7 @@ async function load(): Promise<void> {
   }
   if (mine !== latest) return;
   $('min').textContent = String(data.minGames);
+  $('lb-total').textContent = formatTotalGames(data.totalGames);
   const body = $('lb-body');
   body.replaceChildren();
   table.classList.toggle('hidden', data.pairs.length === 0);
