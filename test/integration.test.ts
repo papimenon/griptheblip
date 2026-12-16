@@ -153,6 +153,9 @@ describe('real-time match: two browser (WebSocket) clients + spectator', () => {
     const noSpec = await WsPlayer.connect(app.url, m.joinCode, 'spectator', 'Mallory');
     expect(noSpec.msgs.find((x) => x.t === 'error')).toMatchObject({ error: 'not_found' });
     noSpec.close();
+    // (spectating *by code* is a separate, restricted path; see hardening.test.ts)
+    const lobbyCount = (c: WsPlayer) => c.msgs.filter((x) => x.t === 'lobby').pop();
+    expect(lobbyCount(a)).toMatchObject({ players: 1 }); // the refused token-field attempt took no seat
     const spec = await WsPlayer.connect(app.url, m.spectatorToken, 'spectator', 'Sam');
     const b = await WsPlayer.connect(app.url, m.joinCode, 'player', 'Bea');
 

@@ -22,6 +22,9 @@ export interface PlayerView {
   countdown_s: number;
 }
 
+/** What anyone holding only the player join code may watch: the arena, with no floor holder, no failed-round count, no chat. */
+export type PublicView = Omit<PlayerView, 'floor' | 'inputs'>;
+
 export interface SpectatorView extends Omit<PlayerView, 'floor' | 'inputs'> {
   floor: Seat | 'free';
   failedRounds: number;
@@ -82,7 +85,7 @@ export const INPUT_EVENT_KINDS = ['down', 'up', 'press', 'action'] as const;
 // ---- WebSocket protocol -------------------------------------------------
 export type ClientMsg =
   | { t: 'join'; code: string; name?: string; kind?: ParticipantKind }
-  | { t: 'spectate'; token: string; name?: string; kind?: ParticipantKind }
+  | { t: 'spectate'; token?: string; code?: string; name?: string; kind?: ParticipantKind }
   | { t: 'rejoin'; matchId: string; playerId: string }
   | { t: 'input'; input: InputName; state: 'down' | 'up' }
   | { t: 'press'; input: InputName; duration_ms: number }
@@ -90,10 +93,11 @@ export type ClientMsg =
   | { t: 'leave' };
 
 export type ServerMsg =
-  | { t: 'joined'; matchId: string; playerId: string; role: 'player' | 'spectator'; message: string; chat: boolean }
+  | { t: 'joined'; matchId: string; playerId: string; role: 'player' | 'spectator'; message: string; chat: boolean; /** a spectator who came in by player join code: arena view only */ restricted?: boolean }
   | { t: 'lobby'; players: number }
   | { t: 'state'; view: PlayerView }
   | { t: 'sstate'; view: SpectatorView }
+  | { t: 'pstate'; view: PublicView }
   | { t: 'chat'; entry: ChatEntryPlayer }
   | { t: 'schat'; entry: ChatEntrySpectator }
   | { t: 'marker'; text: string; at: number }

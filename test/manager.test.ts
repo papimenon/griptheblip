@@ -179,12 +179,11 @@ describe('join code ownership', () => {
     expect(a.joinCode).toBe('AAAA');
     fill(a); // both seats claimed...
     expect(mgr.resolveCode('AAAA')).toEqual({ ok: false, error: 'consumed' }); // ...code consumed and released
+    a.abandon(); // the code is only re-issued once the old match is over
     const b = mgr.create(); // the same code is issued again, to a different match
     expect(b.joinCode).toBe('AAAA');
     expect(mgr.resolveCode('AAAA')).toMatchObject({ ok: true, match: { id: b.id } });
-    // now the old match ends and is evicted: this used to delete B's code
-    a.abandon();
-    expect(mgr.evictEnded()).toBe(1); // A really is removed
+    mgr.evictEnded(); // A is removed (creating B already swept it); this used to delete B's code
     expect(mgr.get(a.id)).toBeUndefined();
     const r = mgr.resolveCode('AAAA');
     expect(r.ok && r.match.id).toBe(b.id);
@@ -196,12 +195,66 @@ describe('join code ownership', () => {
     fill(a);
     mgr.resolveCode('AAAA'); // consumed -> released
     clock.advance(10 * 60_000);
+    a.abandon();
     const b = mgr.create(); // created later, so its code outlives A's TTL
     expect(b.joinCode).toBe('AAAA');
     clock.advance(6 * 60_000); // A is past its 15 min TTL, B is not
     mgr.sweep(); // A's expiry branch runs
     const r = mgr.resolveCode('AAAA');
     expect(r.ok && r.match.id).toBe(b.id);
+  });
+
+  it('never re-issues a code while its match is still running, so Join and Spectate agree', () => {
+    const clock = new FakeClock();
+    const codes = ['AAAA', 'AAAA', 'BBBB'];
+    const mgr = new MatchManager({ clock, autoTick: false, maxActiveMatches: 1000, codeGenerator: () => codes.shift() ?? 'CCCC' });
+    const a = mgr.create();
+    fill(a); // running: its code is consumed for joining but still names it
+    expect(mgr.resolveMatchByCode('aaaa')).toBe(a);
+    const b = mgr.create(); // the generator offers AAAA again; it must be skipped
+    expect(b.joinCode).toBe('BBBB');
+    expect(mgr.resolveMatchByCode('AAAA')).toBe(a);
+    expect(mgr.resolveMatchByCode('BBBB')).toBe(b);
+    const r = mgr.resolveCode('BBBB');
+    expect(r.ok && r.match.id).toBe(b.id);
+    a.abandon(); // finished matches cannot be watched by code
+    expect(mgr.resolveMatchByCode('AAAA')).toBeNull();
+  });
+
+  it('keeps a running match\'s code reserved after the code is consumed, expired and swept', () => {
+    const clock = new FakeClock();
+    const codes = ['AAAA', 'AAAA', 'AAAA', 'BBBB'];
+    const mgr = new MatchManager({ clock, autoTick: false, maxActiveMatches: 1000, idleTimeoutMs: 24 * 3600_000, codeGenerator: () => codes.shift() ?? 'CCCC' });
+    const a = mgr.create();
+    fill(a);
+    expect(mgr.resolveCode('AAAA')).toEqual({ ok: false, error: 'consumed' }); // consumed: no longer joinable
+    expect(mgr.create().joinCode).toBe('BBBB'); // ...but not free to reissue (the AAAA offers were skipped)
+    clock.advance(20 * 60_000); // well past the 15 min join TTL
+    mgr.sweep(); // the expiry branch releases the join code, the running match survives
+    expect(a.status).toBe('running');
+    expect(mgr.resolveCode('AAAA')).toMatchObject({ ok: false });
+    expect(mgr.resolveMatchByCode('AAAA')).toBe(a); // still watchable, and still the only match with this code
+    codes.push('AAAA', 'DDDD'); // re-offer the code through this same manager, after expiry and sweep
+    expect(mgr.create().joinCode).toBe('DDDD'); // A is still running, so AAAA is skipped
+    expect(mgr.resolveMatchByCode('AAAA')).toBe(a);
+  });
+
+  it('frees the code of a lobby that expired and was swept, since no unfinished match carries it', () => {
+    const { mgr, clock } = sameCode();
+    const a = mgr.create();
+    clock.advance(16 * 60_000);
+    mgr.sweep();
+    expect(mgr.get(a.id)).toBeUndefined();
+    const b = mgr.create();
+    expect(b.joinCode).toBe('AAAA');
+    expect(mgr.resolveMatchByCode('AAAA')).toBe(b);
+  });
+
+  it('an expired lobby cannot be watched by code, like it cannot be joined', () => {
+    const { mgr, clock } = sameCode();
+    mgr.create();
+    clock.advance(16 * 60_000);
+    expect(mgr.resolveMatchByCode('AAAA')).toBeNull();
   });
 
   it('a code released by a removed lobby can be re-issued and still resolves', () => {

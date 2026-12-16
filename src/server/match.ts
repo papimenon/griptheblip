@@ -39,6 +39,8 @@ export interface Participant {
   /** transport that created this participant; only websocket participants may rejoin over a websocket */
   via: 'ws' | 'http';
   role: 'player' | 'spectator';
+  /** a spectator who came in with the player join code: sees the arena only (no floor, seats, names, chat or markers) */
+  restricted: boolean;
   seat: Seat | null;
   connected: boolean;
   send: ((m: ServerMsg) => void) | null;
@@ -139,6 +141,8 @@ export class Match {
     name: string;
     kind: ParticipantKind;
     role: 'player' | 'spectator';
+    /** spectator holding only the join code (never the spectator token) */
+    restricted?: boolean;
     id?: string;
     via?: 'ws' | 'http';
   }): { ok: true; participant: Participant } | { ok: false; error: JoinError } {
@@ -154,6 +158,7 @@ export class Match {
       kind: opts.kind,
       via: opts.via ?? 'ws',
       role: opts.role,
+      restricted: opts.role === 'spectator' && opts.restricted === true,
       seat: null,
       connected: true,
       send: null,
@@ -189,7 +194,9 @@ export class Match {
     // moving the square or the floor. Its close event is ignored from now on, so release here.
     this.releaseHeld(p);
     this.touch();
-    if (this.cfg.chat.enabled) {
+    if (p.restricted) {
+      // public watchers get no chat history and no markers
+    } else if (this.cfg.chat.enabled) {
       if (p.role === 'player') send({ t: 'chatlog', entries: this.chatFor(p.id) as ChatEntryPlayer[] });
       else send({ t: 'schatlog', entries: this.chatFor(p.id) as ChatEntrySpectator[], markers: this.markers });
     } else if (p.role === 'spectator') {
@@ -463,7 +470,7 @@ export class Match {
       if (!q.send) continue;
       if (q.role === 'player') {
         q.send({ t: 'chat', entry: this.playerEntry(q.id, r.record) });
-      } else {
+      } else if (!q.restricted) {
         q.send({ t: 'schat', entry: this.spectatorEntry(r.record) });
       }
     }
@@ -476,6 +483,7 @@ export class Match {
   view(id: string): PlayerView | SpectatorView | null {
     const p = this.participants.get(id);
     if (!p || !this.engine) return null;
+    if (p.restricted) return null;
     return p.role === 'player' && p.seat ? this.engine.viewFor(p.seat) : this.engine.spectatorView();
   }
 
@@ -496,7 +504,7 @@ export class Match {
 
   chatFor(id: string): (ChatEntryPlayer | ChatEntrySpectator)[] {
     const p = this.participants.get(id);
-    if (!p) return [];
+    if (!p || p.restricted) return [];
     return p.role === 'player'
       ? this.chat.records.map((r) => this.playerEntry(id, r))
       : this.chat.records.map((r) => this.spectatorEntry(r));
@@ -506,6 +514,7 @@ export class Match {
   private sendState(p: Participant): void {
     if (!p.send || !this.engine) return;
     if (p.role === 'player' && p.seat) p.send({ t: 'state', view: this.engine.viewFor(p.seat) });
+    else if (p.restricted) p.send({ t: 'pstate', view: this.engine.publicView() });
     else if (p.role === 'spectator') p.send({ t: 'sstate', view: this.engine.spectatorView() });
   }
 
@@ -515,7 +524,7 @@ export class Match {
 
   private broadcast(msg: ServerMsg, role?: 'player' | 'spectator'): void {
     for (const p of this.participants.values()) {
-      if (p.send && (!role || p.role === role)) p.send(msg);
+      if (p.send && (!role || p.role === role) && !(p.restricted && msg.t === 'marker')) p.send(msg);
     }
   }
 

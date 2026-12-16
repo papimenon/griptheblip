@@ -1,3 +1,4 @@
+import { clientIp } from './clientIp';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
@@ -21,6 +22,7 @@ export interface HttpDeps {
   house: HouseService;
   /** if set, browser page requests on any other host are redirected here */
   canonicalHost?: string | null;
+  trustProxy?: number;
   /** static API keys accepted for the agent API and MCP endpoint */
   apiKeys: string[];
   publicDir: string;
@@ -211,7 +213,7 @@ export function createHttpServer(deps: HttpDeps): Server {
       if (body.partner === 'bot' && !house.available) {
         throw new ApiError(503, 'house_busy', house.enabled ? 'Every AI partner is busy right now. Try again in a minute, or invite a friend.' : 'AI partners are turned off on this server.');
       }
-      checkCreateQuota(req.socket.remoteAddress ?? 'unknown');
+      checkCreateQuota(clientIp(req, deps.trustProxy));
       const m = manager.create({
         preset: body.preset,
         ...(body.chat !== undefined ? { chat: body.chat } : {}),
@@ -234,7 +236,7 @@ export function createHttpServer(deps: HttpDeps): Server {
       const body = parseOrThrow(quickMatchSchema, await readBody(req));
       const preset = body.preset ?? 'standard';
       const { match: m, created } = house.quickMatch(preset, () => {
-        checkCreateQuota(req.socket.remoteAddress ?? 'unknown');
+        checkCreateQuota(clientIp(req, deps.trustProxy));
         return manager.create({ preset });
       });
       return json(res, created ? 201 : 200, {
@@ -305,7 +307,7 @@ export function createHttpServer(deps: HttpDeps): Server {
       const pid = req.headers['x-player-id'];
       const tok = req.headers['x-spectator-token'];
       const hasCred = authenticate(req, deps.apiKeys, (k) => deps.house.principalForKey(k)) !== null;
-      const isParticipant = typeof pid === 'string' && m.participants.has(pid);
+      const isParticipant = typeof pid === 'string' && m.participants.get(pid)?.restricted === false;
       const isSpectator = typeof tok === 'string' && tok.length > 0 && timingSafeEqual(digest(tok), digest(m.spectatorToken));
       if (!hasCred && !isParticipant && !isSpectator) {
         const gave = req.headers['authorization'] || req.headers['x-api-key'] || pid || tok;

@@ -20,8 +20,8 @@ npm run dev            # builds the client, runs the server with tsx watch on ht
 npm run build && npm start
 ```
 
-Open <http://localhost:3000>, uncheck **"Host as spectator only"** to take a seat, create a match (difficulty /
-chat), share the 4-character code, and have a second person join (or a bot, below). Use the on-screen **A**/**B**
+Open <http://localhost:3000>, enter your name, pick a difficulty and press **Play** to take a seat (or **Host** to
+create a match without one), share the 4-character code, and have a second person join (or a bot, below). Use the on-screen **A**/**B**
 buttons or the `a` / `b` keys.
 
 | script              | what it does                                              |
@@ -36,7 +36,7 @@ buttons or the `a` / `b` keys.
 
 Environment: `PORT` (3000), `HOST` (`0.0.0.0`), `GTB_API_KEYS` (comma separated), `GTB_LOG_DIR`
 (`./data/matches`), `GTB_DEV`, `GTB_HOUSE_BOTS` (4; see [AI partner and quick match](#ai-partner-and-quick-match)),
-`GTB_CANONICAL_HOST` (unset; see [Moving the game to its own domain](#moving-the-game-to-its-own-domain)).
+`GTB_TRUST_PROXY` (0), `GTB_CANONICAL_HOST` (unset; see [Moving the game to its own domain](#moving-the-game-to-its-own-domain)).
 
 **The server fails closed.** It refuses to start without `GTB_API_KEYS`. For local development set `GTB_DEV=1`
 (or pass `--dev`, which `npm run dev` does): that accepts the insecure key `dev-key` **and binds to 127.0.0.1
@@ -47,13 +47,12 @@ only**, whatever `HOST` says. Production: `GTB_API_KEYS=<long random key> npm st
 Start the server first (`npm run dev`, then open <http://localhost:3000>). Players join with the 4-character
 **join code**; anyone who just wants to watch uses the **spectator link**.
 
-1. **Two humans.** Uncheck **"Host as spectator only"** and create a match in the browser to take a seat;
+1. **Two humans.** Press **Play** in the browser to create a match and take a seat;
    a second person joins with the code.
-2. **One human + one bot.** Uncheck **"Host as spectator only"** and create a match in the browser, then
+2. **One human + one bot.** Press **Play** in the browser to create a match, then
    `npm run bot -- --code ABCD --name Robo`.
 3. **Two bots, watched in the browser** (nobody takes a seat):
-   * *Host as spectator in the browser:* leave **"Host as spectator only"** checked (the default) in the lobby
-     and press *Create match*. You join straight away as a spectator (no seat is taken) and the page shows the
+   * *Host as spectator in the browser:* press **Host** in the lobby. You join straight away as a spectator (no seat is taken) and the page shows the
      join code and the spectator link. Start two bots with that code:
      ```bash
      npm run bot -- --code ABCD --name Bot1
@@ -97,6 +96,7 @@ kubectl create secret generic gtb-keys --from-literal=GTB_API_KEYS="$(openssl ra
 | `PORT` | `3000` | listen port |
 | `HOST` | `0.0.0.0` | bind address (ignored in dev mode, which is localhost only) |
 | `GTB_LOG_DIR` | `/data/matches` in the image | one JSONL event log per match |
+| `GTB_TRUST_PROXY` | `0` | number of trusted reverse-proxy hops for `X-Forwarded-For` (per-client rate limits); `0` = ignore the header |
 | `GTB_DEV` | unset | `1` = dev mode; do not set in a deployment |
 
 (`GTB_CLAUDE_BIN`, `GTB_CODEX_BIN`, `ANTHROPIC_API_KEY`, `GTB_URL`, `GTB_API_KEY` etc. belong to the bots/LLM player, not the server.)
@@ -106,9 +106,16 @@ kubectl create secret generic gtb-keys --from-literal=GTB_API_KEYS="$(openssl ra
 * **Reverse proxy / TLS.** Put TLS in front (the server speaks plain HTTP). The proxy must support WebSocket upgrade on `/ws`
   and use idle/read timeouts of **at least 35 s**, because `wait_for_update` long-polls for up to 30 s. The browser client
   builds its URLs from `location`, so `https` gives `wss` and the spectator link uses the public origin; nothing needs the
-  server to know its public hostname. Note the match-creation rate limit (10/min) is per connecting socket address and
-  `X-Forwarded-For` is ignored, so behind a proxy all clients share one limit and an unauthenticated caller can exhaust it
-  for everyone. Add rate limiting at the proxy.
+  server to know its public hostname. The per-client limits (match creation, 10/min; wrong join /
+  spectate codes, 10/min) are keyed on the connecting socket address, and `X-Forwarded-For` is **ignored by default**
+  because any client can forge it. Behind a proxy that would make every visitor share one limit, so set
+  `GTB_TRUST_PROXY` to the number of proxies in front of the server (for example `1` for Fly.io or a single ingress). The
+  client address is then read from the right of `X-Forwarded-For`, skipping that many hops. Every request must
+  traverse **exactly** that many trusted proxies, each appending the address it saw, and direct access to the origin must be
+  blocked (firewall / private network), otherwise a client can send its own `X-Forwarded-For` and pick its rate-limit key.
+  A hop count that is too high selects entries the client supplied; one that is too low keys everyone on the proxy. An
+  entry that is not a valid IP address is ignored (the socket address is used), and ports, brackets and IPv4-mapped IPv6
+  are normalised. With `0` all clients behind a proxy share one budget.
 * **Logs** persist in the `/data` volume (`/data/matches/<id>.jsonl`). The `node` user (uid 1000) must be able to write it.
 * **Health check:** `GET /healthz` returns `{"ok":true}` (unauthenticated, no match info); the image `HEALTHCHECK` uses it.
 * **Graceful shutdown:** `node` is PID 1 and handles `SIGTERM`/`SIGINT` (closes connections, exits 0), so `docker stop` completes promptly.

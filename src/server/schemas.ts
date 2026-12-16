@@ -51,7 +51,7 @@ const participantKind = z.enum(['human', 'agent']);
 
 export const wsMessageSchema = z.discriminatedUnion('t', [
   z.object({ t: z.literal('join'), code: z.string().min(1).max(16), name: z.string().max(40).optional(), kind: participantKind.optional() }),
-  z.object({ t: z.literal('spectate'), token: z.string().min(1).max(64), name: z.string().max(40).optional(), kind: participantKind.optional() }),
+  z.object({ t: z.literal('spectate'), token: z.string().min(1).max(64).optional(), code: z.string().min(1).max(16).optional(), name: z.string().max(40).optional(), kind: participantKind.optional() }).refine((m) => (m.token === undefined) !== (m.code === undefined), { message: 'give a token or a code' }),
   z.object({ t: z.literal('rejoin'), matchId: id, playerId: id }),
   z.object({ t: z.literal('input'), input: z.enum(['A', 'B']), state: z.enum(['down', 'up']) }),
   z.object({ t: z.literal('press'), input: z.enum(['A', 'B']), duration_ms: z.number().int().min(50).max(1000) }),

@@ -33,6 +33,7 @@ const app = await startApp({
   showcaseDir,
   houseBots: cfg.houseBots,
   canonicalHost: cfg.canonicalHost,
+  trustProxy: cfg.trustProxy,
 });
 console.log(`Grip the Blip listening on http://${cfg.host}:${app.port}`);
 console.log(`  browser client : http://localhost:${app.port}/`);

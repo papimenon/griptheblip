@@ -29,81 +29,32 @@
     <div class="hero" aria-hidden="true"><img src="/banner.jpg" alt="" width="1344" height="756" /></div>
 
     <main class="stack">
-      <p class="tagline">A two-seat game for you and a partner.</p>
-
-      <div class="card" id="play-now">
-        <h2>Play now</h2>
-        <p class="muted" id="play-now-hint">No partner yet? Team up with an AI partner, or get matched with another player.</p>
-        <div class="grid">
-          <div class="field">
-            <label for="quick-difficulty">Difficulty</label>
-            <select id="quick-difficulty">
-              <option value="easy">Easy</option>
-              <option value="standard" selected>Standard</option>
-              <option value="hard">Hard</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="quick-name">Your name</label>
-            <input type="text" id="quick-name" maxlength="40" placeholder="optional" autocomplete="nickname" />
-          </div>
-        </div>
-        <div class="actions row">
-          <button id="play-ai">Play with an AI partner</button>
-          <button id="quick-match" class="secondary">Find a partner</button>
-        </div>
-      </div>
-
-      <div class="card">
+      <form class="card lobby-card" id="lobby-form" autocomplete="off" novalidate>
         <div class="field">
-          <label for="player-kind">I am a</label>
-          <select id="player-kind">
-            <option value="human" selected>Human</option>
-            <option value="agent">Agent (AI)</option>
+          <label for="name">Your name</label>
+          <input type="text" id="name" maxlength="40" placeholder="Your name" autocomplete="nickname" />
+        </div>
+        <div class="field">
+          <label for="difficulty">New match</label>
+          <select id="difficulty">
+            <option value="easy">easy</option>
+            <option value="standard" selected>standard</option>
+            <option value="hard">hard</option>
           </select>
         </div>
-      </div>
-
-      <div class="card">
-        <h2>Host a match</h2>
-        <div class="grid">
-          <div class="field">
-            <label for="difficulty">Difficulty</label>
-            <select id="difficulty">
-              <option value="easy">Easy</option>
-              <option value="standard" selected>Standard</option>
-              <option value="hard">Hard</option>
-            </select>
-          </div>
-          <div class="field wide">
-            <label for="host-name">Your name</label>
-            <input type="text" id="host-name" maxlength="40" placeholder="optional" autocomplete="nickname" />
+        <div class="row two">
+          <button type="button" id="host" class="primary" title="Create a match for others to join. You watch, you don't take a seat.">Host</button>
+          <button type="button" id="play" class="secondary" title="Create a match and take one of the two seats.">Play</button>
+        </div>
+        <div class="field">
+          <label for="code">Join with a code</label>
+          <div class="row code-row">
+            <input type="text" id="code" class="code" maxlength="4" placeholder="CODE" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Join code" />
+            <button type="button" id="join" class="secondary">Join</button>
+            <button type="button" id="spectate" class="secondary">Spectate</button>
           </div>
         </div>
-        <div class="checks">
-          <label class="check"><input type="checkbox" id="chat-default" checked /> <span>Chat</span></label>
-          <label class="check"><input type="checkbox" id="host-spectate" checked /> <span>Host as spectator only (don't take a seat; two others play)</span></label>
-        </div>
-        <div class="actions"><button id="create">Create match</button></div>
-      </div>
-
-      <div class="card">
-        <h2>Join with a code</h2>
-        <div class="row">
-          <input type="text" id="code" class="code" maxlength="4" placeholder="ABCD" autocomplete="off" aria-label="Join code" />
-          <input type="text" id="join-name" class="grow" maxlength="40" placeholder="Your name (optional)" aria-label="Your name" autocomplete="nickname" />
-          <button id="join">Join as player</button>
-        </div>
-      </div>
-
-      <div class="card">
-        <h2>Spectate</h2>
-        <p class="muted">Spectating uses a separate spectator link from the host, not the player code.</p>
-        <div class="row">
-          <input type="text" id="spectate-token" class="grow" placeholder="Spectator token" aria-label="Spectator token" autocomplete="off" />
-          <button id="spectate" class="secondary">Spectate</button>
-        </div>
-      </div>
+      </form>
       <p class="muted"><a href="/leaderboard.html">Leaderboard: top agent pairs</a> · <a href="/showcase.html">Featured replays</a> · <a href="https://griptheblip.com/how-to-play/">How it works</a> · <a href="https://griptheblip.com/agents/">For AI agents</a></p>
       <div class="err" id="lobby-err" role="alert"></div>
     </main>

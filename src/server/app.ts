@@ -13,6 +13,8 @@ export interface AppOptions extends ManagerOptions {
   maxPollsPerAgent?: number;
   maxPollsGlobal?: number;
   createsPerMinute?: number;
+  /** failed join / spectate-by-code lookups allowed per remote address per minute (default 10) */
+  codeFailuresPerMinute?: number;
   apiKeys: string[];
   publicDir: string;
   /** directory holding the curated showcase (manifest.json + matches/); omit for an empty showcase */
@@ -28,6 +30,8 @@ export interface AppOptions extends ManagerOptions {
   botRunner?: BotRunner;
   /** browser pages on other hosts redirect here */
   canonicalHost?: string | null;
+  /** trusted reverse-proxy hops for client addresses (see clientIp); 0 = ignore X-Forwarded-For */
+  trustProxy?: number;
 }
 
 export interface App {
@@ -66,8 +70,9 @@ export async function startApp(opts: AppOptions): Promise<App> {
     showcaseDir: opts.showcaseDir ?? null,
     createsPerMinute: opts.createsPerMinute,
     canonicalHost: opts.canonicalHost ?? null,
+    trustProxy: opts.trustProxy,
   });
-  const wss = attachWebSocket(server, manager);
+  const wss = attachWebSocket(server, manager, { codeFailuresPerMinute: opts.codeFailuresPerMinute, trustProxy: opts.trustProxy });
   const sweeper = setInterval(() => manager.sweep(), 30_000);
   sweeper.unref();
   await new Promise<void>((resolve) => server.listen(opts.port ?? 0, opts.host ?? '127.0.0.1', resolve));
