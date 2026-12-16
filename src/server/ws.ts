@@ -9,14 +9,41 @@ import { clientIp } from './clientIp';
 import { FailureThrottle } from './throttle';
 
 const MAX_MSG_BYTES = 4096;
+/** ping every socket this often; one that has not answered by the next round is dead */
+const HEARTBEAT_MS = 20_000;
 
 /** Browser transport. Same Match verbs as the agent API; no extra privileges. */
-export function attachWebSocket(server: Server, manager: MatchManager, opts: { codeFailuresPerMinute?: number; trustProxy?: number } = {}): WebSocketServer {
+export function attachWebSocket(server: Server, manager: MatchManager, opts: { codeFailuresPerMinute?: number; trustProxy?: number; heartbeatMs?: number } = {}): WebSocketServer {
   /** failed code lookups (join and spectate-by-code), shared by every socket from one remote address */
   const codeFailures = new FailureThrottle(opts.codeFailuresPerMinute ?? 10);
   const wss = new WebSocketServer({ server, path: '/ws', maxPayload: MAX_MSG_BYTES });
 
+  // Keepalive: idle proxies drop silent sockets, and half-open ones never fire 'close'.
+  const alive = new WeakMap<WebSocket, boolean>();
+  const touchers = new WeakMap<WebSocket, () => void>();
+  const heartbeat = setInterval(() => {
+    for (const client of wss.clients) {
+      if (alive.get(client) === false) {
+        client.terminate();
+        continue;
+      }
+      alive.set(client, false);
+      try {
+        client.ping();
+      } catch {
+        client.terminate();
+      }
+    }
+  }, opts.heartbeatMs ?? HEARTBEAT_MS);
+  heartbeat.unref();
+  wss.on('close', () => clearInterval(heartbeat));
+
   wss.on('connection', (ws: WebSocket, req) => {
+    alive.set(ws, true);
+    ws.on('pong', () => {
+      alive.set(ws, true);
+      touchers.get(ws)?.();
+    });
     const kindOf = (declared?: 'human' | 'agent') => resolveKind({ declared, userAgent: req.headers['user-agent'] });
     let match: Match | null = null;
     let me: Participant | null = null;
@@ -34,6 +61,10 @@ export function attachWebSocket(server: Server, manager: MatchManager, opts: { c
     const enter = (m: Match, p: Participant) => {
       match = m;
       me = p;
+      // a pong from a connected participant is activity: an idle but connected match is not abandoned
+      touchers.set(ws, () => {
+        if (current()) m.touch();
+      });
       send({
         t: 'joined',
         matchId: m.id,
@@ -138,14 +169,18 @@ export function attachWebSocket(server: Server, manager: MatchManager, opts: { c
       }
     });
 
-    ws.on('close', () => {
+    ws.on('close', (code, reason) => {
+      console.log(`ws close code=${code} reason=${reason.toString() || '-'} ip=${ip}`);
       try {
         if (match && me) match.disconnect(me, gen);
       } catch (e) {
         console.error('ws close error', e);
       }
     });
-    ws.on('error', () => ws.terminate());
+    ws.on('error', (e) => {
+      console.error(`ws error ip=${ip}`, e);
+      ws.terminate();
+    });
   });
 
   return wss;

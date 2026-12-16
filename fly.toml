@@ -1,4 +1,6 @@
 # Fly.io config for Grip the Blip. First deploy: fly deploy --ha=false (see ONE MACHINE ONLY below)
+# WebSockets: the server pings every 20s to keep /ws alive. If you put another proxy/CDN in front of
+# Fly, it must forward WebSocket upgrade headers and use a read/idle timeout >= 60s.
 # Required secret (no default; the server refuses to start without it):
 #   fly secrets set GTB_API_KEYS="$(openssl rand -hex 24)"
 # ONE MACHINE ONLY. Match state lives in process memory, and fly.toml cannot enforce a machine count:
