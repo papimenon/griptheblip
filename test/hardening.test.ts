@@ -7,6 +7,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { startApp, type App } from '../src/server/app';
+import { wsMessageSchema } from '../src/server/schemas';
 import type { ServerMsg } from '../src/shared/types';
 import { createMatch } from '../scripts/bot-agent';
 
@@ -493,5 +494,31 @@ describe('closing the tab before the match starts', () => {
     } finally {
       await small.close();
     }
+  });
+});
+
+describe('spectate by join code', () => {
+  it('accepts a code or a token but not both or neither', () => {
+    const ok = (o: object) => wsMessageSchema.safeParse({ t: 'spectate', ...o }).success;
+    expect(ok({ code: 'ABCD' })).toBe(true);
+    expect(ok({ token: 'x' })).toBe(true);
+    expect(ok({ code: 'ABCD', token: 'x' })).toBe(false);
+    expect(ok({})).toBe(false);
+  });
+
+  it('lets a spectator watch with the join code, and rejects an unknown code', async () => {
+    const m = await createMatch(app.url, 'standard');
+    const watch = async (msg: object) => {
+      const ws = new WebSocket(app.url.replace('http', 'ws') + '/ws');
+      const msgs: ServerMsg[] = [];
+      ws.on('message', (d) => msgs.push(JSON.parse(d.toString())));
+      await new Promise((r) => ws.once('open', r));
+      ws.send(JSON.stringify(msg));
+      for (let i = 0; i < 100 && !msgs.length; i++) await sleep(20);
+      ws.close();
+      return msgs;
+    };
+    expect((await watch({ t: 'spectate', code: m.joinCode.toLowerCase(), name: 'W' })).some((x) => x.t === 'joined')).toBe(true);
+    expect((await watch({ t: 'spectate', code: 'ZZZZ' }))[0]).toMatchObject({ t: 'error', error: 'not_found' });
   });
 });

@@ -62,8 +62,8 @@ export function attachWebSocket(server: Server, manager: MatchManager): WebSocke
         }
         case 'spectate': {
           if (me) return fail('already_joined');
-          const m = manager.resolveSpectator(msg.token);
-          if (!m) return fail('not_found', 'No match with that spectator link.');
+          const m = msg.token !== undefined ? manager.resolveSpectator(msg.token) : manager.resolveSpectatorByCode(msg.code ?? '');
+          if (!m) return fail('not_found', msg.token !== undefined ? 'No match with that spectator link.' : 'No match with that code.');
           const res = m.addParticipant({ name: msg.name?.trim() || 'Spectator', kind: kindOf(msg.kind), role: 'spectator', via: 'ws' });
           if (!res.ok) return fail(res.error);
           enter(m, res.participant);

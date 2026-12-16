@@ -42,8 +42,6 @@ let joinCode = '';
 let ended = false;
 /** kept after the end screen clears the stored session so the export can still authenticate */
 let me: { matchId: string; playerId: string } | null = null;
-/** how this player found a partner: shapes the waiting screen and the shared result */
-let mode: 'host' | 'ai' | 'quick' | 'join' = 'join';
 /** the public landing page: what a shared result or invite points newcomers to */
 const LANDING_URL = 'https://griptheblip.com/';
 const AGENT_GUIDE_URL = 'https://griptheblip.com/agents.md';
@@ -87,71 +85,35 @@ function lobbyError(msg: string): void {
 }
 
 // ---- lobby ---------------------------------------------------------------------
-async function createMatch(): Promise<void> {
+/** Create a match. `asHost`: you only watch and share the code; otherwise you take one of the two seats. */
+async function createMatch(asHost: boolean): Promise<void> {
   sound.unlock();
   $('lobby-err').textContent = '';
   const res = await fetch('/api/matches', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      preset: ($('difficulty') as HTMLSelectElement).value,
-      chat: ($('chat-default') as HTMLInputElement).checked,
-    }),
+    body: JSON.stringify({ preset: ($('difficulty') as HTMLSelectElement).value, chat: true }),
   });
   if (!res.ok) return lobbyError('Could not create a match.');
   const m = (await res.json()) as { joinCode: string; spectatorToken: string };
   joinCode = m.joinCode;
   const specLink = `${location.origin}/?spectate=${m.spectatorToken}`;
-  const name = ($('host-name') as HTMLInputElement).value;
-  if (($('host-spectate') as HTMLInputElement).checked) {
-    // Host as spectator only: no seat is taken. Join straight away with the spectator token and keep
-    // the join code and spectator link visible so they can be shared.
+  const name = nameValue();
+  if (asHost) {
+    // No seat is taken: join straight away with the spectator token and keep the join code and
+    // spectator link visible so they can be shared.
     ($('host-code') as HTMLElement).textContent = m.joinCode;
     ($('host-spec-link') as HTMLInputElement).value = specLink;
     $('host-info').classList.remove('hidden');
-    spectate(m.spectatorToken, name);
+    spectate({ token: m.spectatorToken }, name);
     return;
   }
   ($('spec-link') as HTMLInputElement).value = specLink;
   $('spec-share').classList.remove('hidden');
-  mode = 'host';
   join(m.joinCode, name);
 }
 
-/** "Play with an AI partner": a match whose second seat a house bot takes. */
-async function playWithAi(): Promise<void> {
-  sound.unlock();
-  $('lobby-err').textContent = '';
-  const res = await fetch('/api/matches', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ preset: ($('quick-difficulty') as HTMLSelectElement).value, partner: 'bot' }),
-  });
-  if (!res.ok) {
-    const e = (await res.json().catch(() => ({}))) as { message?: string };
-    return lobbyError(res.status === 503 && e.message ? e.message : 'Could not start a match with an AI partner.');
-  }
-  const m = (await res.json()) as { joinCode: string };
-  mode = 'ai';
-  join(m.joinCode, ($('quick-name') as HTMLInputElement).value);
-}
-
-/** "Find a partner": join the open quick-match lobby, or open one (a house bot steps in if nobody comes). */
-let quickFallbackS: number | null = null;
-async function quickMatch(): Promise<void> {
-  sound.unlock();
-  $('lobby-err').textContent = '';
-  const res = await fetch('/api/quickmatch', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ preset: ($('quick-difficulty') as HTMLSelectElement).value }),
-  });
-  if (!res.ok) return lobbyError('Could not find a match. Try again.');
-  const m = (await res.json()) as { joinCode: string; bot_fallback_s: number | null };
-  quickFallbackS = m.bot_fallback_s;
-  mode = 'quick';
-  join(m.joinCode, ($('quick-name') as HTMLInputElement).value);
-}
+const nameValue = () => ($('name') as HTMLInputElement).value.trim();
 
 /** The waiting screen fits how the player got here. */
 function setupWaiting(): void {
@@ -159,23 +121,9 @@ function setupWaiting(): void {
   $('wait-code').textContent = code;
   const title = $('wait-title');
   const hint = $('wait-hint');
-  const showCode = mode !== 'ai';
-  $('wait-code').classList.toggle('hidden', !showCode);
-  $('invite-tools').classList.toggle('hidden', !showCode);
   $('invite-status').textContent = '';
-  if (mode === 'ai') {
-    title.textContent = 'Your AI partner is joining…';
-    hint.textContent = 'The match starts as soon as it takes the other seat.';
-  } else if (mode === 'quick') {
-    title.textContent = 'Looking for a partner…';
-    hint.textContent =
-      quickFallbackS !== null && quickFallbackS > 0
-        ? `If nobody joins within ${quickFallbackS} seconds, an AI partner takes the seat. You can also invite a friend with this code.`
-        : 'Waiting for another player. You can also invite a friend with this code.';
-  } else {
-    title.textContent = 'Waiting for a partner…';
-    hint.textContent = 'Share this code or an invite link. It works for 15 minutes.';
-  }
+  title.textContent = 'Waiting for a partner…';
+  hint.textContent = 'Share this code or an invite link. It works for 15 minutes.';
 }
 
 /** Copy to the clipboard; if the browser refuses, show the text so it can be copied by hand. */
@@ -191,7 +139,7 @@ async function copyText(text: string, done: string): Promise<void> {
 const inviteLink = () => `${location.origin}/?code=${encodeURIComponent(joinCode)}`;
 const aiInvite = () =>
   `Join my game of Grip the Blip as an AI agent. Open ${location.origin}/?kind=agent&code=${encodeURIComponent(joinCode)} in a browser, ` +
-  `keep "Agent (AI)" selected and press "Join as player". Then play with me and talk to me in the chat. The guide for agents is at ${AGENT_GUIDE_URL}`;
+  `enter a name and press "Join". Then play with me and talk to me in the chat. The guide for agents is at ${AGENT_GUIDE_URL}`;
 $('copy-invite').addEventListener('click', () => void copyText(inviteLink(), 'Invite link copied.'));
 $('copy-ai-invite').addEventListener('click', () => void copyText(aiInvite(), 'Copied. Paste it to your AI agent.'));
 if (typeof navigator.share === 'function') {
@@ -200,23 +148,10 @@ if (typeof navigator.share === 'function') {
     void navigator.share({ title: 'Grip the Blip', text: `Play Grip the Blip with me. Join code ${joinCode}.`, url: inviteLink() }).catch(() => {});
   });
 }
-$('play-ai').addEventListener('click', () => void playWithAi());
-$('quick-match').addEventListener('click', () => void quickMatch());
-// Hide the AI partner where the server has it turned off.
-void fetch('/api/house')
-  .then((r) => (r.ok ? (r.json() as Promise<{ ai_partner: boolean }>) : null))
-  .then((h) => {
-    if (h && !h.ai_partner) {
-      $('play-ai').classList.add('hidden');
-      $('play-now-hint').textContent = 'Get matched with another player, or host a match below and invite a friend.';
-    }
-  })
-  .catch(() => {});
-
 /** whether the person at this keyboard is a human or an agent driving the browser */
 function kind(): 'human' | 'agent' {
   return resolveKind({
-    declared: ($('player-kind') as HTMLSelectElement).value === 'agent' ? 'agent' : 'human',
+    declared: 'human',
     webdriver: navigator.webdriver === true,
     query: location.search,
     userAgent: navigator.userAgent,
@@ -230,18 +165,33 @@ function join(code: string, name: string): void {
   connect(() => send({ t: 'join', code: joinCode, name, kind: kind() }));
 }
 
-function spectate(token: string, name: string): void {
+function spectate(target: { token: string } | { code: string }, name: string): void {
   sound.unlock();
   role = 'spectator';
-  connect(() => send({ t: 'spectate', token: token.trim(), name, kind: kind() }));
+  const t = 'token' in target ? { token: target.token.trim() } : { code: target.code.trim().toUpperCase() };
+  connect(() => send({ t: 'spectate', ...t, name, kind: kind() }));
 }
 
-$('create').addEventListener('click', () => void createMatch());
+$('host').addEventListener('click', () => void createMatch(true));
+$('play').addEventListener('click', () => void createMatch(false));
 $('join').addEventListener('click', () => {
-  mode = 'join';
-  join(($('code') as HTMLInputElement).value, ($('join-name') as HTMLInputElement).value);
+  join(($('code') as HTMLInputElement).value, nameValue());
 });
-$('spectate').addEventListener('click', () => spectate(($('spectate-token') as HTMLInputElement).value, ($('join-name') as HTMLInputElement).value));
+$('spectate').addEventListener('click', () => spectate({ code: ($('code') as HTMLInputElement).value }, nameValue()));
+/** Every action needs a name; Join and Spectate also need a code. */
+function syncLobby(): void {
+  const named = nameValue() !== '';
+  const coded = ($('code') as HTMLInputElement).value.trim() !== '';
+  ($('host') as HTMLButtonElement).disabled = !named;
+  ($('play') as HTMLButtonElement).disabled = !named;
+  ($('join') as HTMLButtonElement).disabled = !(named && coded);
+  ($('spectate') as HTMLButtonElement).disabled = !(named && coded);
+}
+$('lobby-form').addEventListener('input', syncLobby);
+$('lobby-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (!($('join') as HTMLButtonElement).disabled) $('join').click();
+});
 $('wait-leave').addEventListener('click', () => {
   send({ t: 'leave' });
   store.set(null);
@@ -519,9 +469,9 @@ function onEnded(r: MatchResult): void {
   }
   shareText =
     r.result === 'win'
-      ? `We gripped the blip in round ${r.round} of ${r.roundsTotal} (${(r.timeToWinMs / 1000).toFixed(1)} s of play)${mode === 'ai' ? ' with an AI partner' : ''} in Grip the Blip, a two-player co-op game.`
+      ? `We gripped the blip in round ${r.round} of ${r.roundsTotal} (${(r.timeToWinMs / 1000).toFixed(1)} s of play) in Grip the Blip, a two-player co-op game.`
       : r.result === 'lost'
-        ? `The blip got away from us after ${r.roundsTotal} rounds${mode === 'ai' ? ' (me and an AI partner)' : ''} in Grip the Blip, a two-player co-op game. Can you do better?`
+        ? `The blip got away from us after ${r.roundsTotal} rounds in Grip the Blip, a two-player co-op game. Can you do better?`
         : 'I played Grip the Blip, a two-player co-op game for humans and AI.';
   $('end-share').classList.toggle('hidden', spectator);
   $('end-share-status').textContent = '';
@@ -592,12 +542,11 @@ if (params.get('view') === 'text') {
   $('arena-state').classList.remove('sr-only');
   $('arena-state').classList.add('state-text');
 }
-if (resolveKind({ webdriver: navigator.webdriver === true, query: location.search, userAgent: navigator.userAgent }) === 'agent') ($('player-kind') as HTMLSelectElement).value = 'agent';
 const qcode = params.get('code');
 if (qcode) ($('code') as HTMLInputElement).value = qcode.toUpperCase();
 const qspec = params.get('spectate');
 if (qspec) {
-  ($('spectate-token') as HTMLInputElement).value = qspec;
   // a spectator link is ready to open: join straight away (unless this tab is rejoining)
-  if (!saved) spectate(qspec, 'Spectator');
+  if (!saved) spectate({ token: qspec }, 'Spectator');
 }
+syncLobby();

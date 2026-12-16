@@ -121,6 +121,15 @@ export class MatchManager {
     return match && match.status !== 'ended' ? match : null;
   }
 
+  /** Watch by the short player join code (works while the match lobby is open and once it is running). */
+  resolveSpectatorByCode(code: string): Match | null {
+    const c = String(code ?? '').trim().toUpperCase();
+    for (const match of this.matches.values()) {
+      if (match.joinCode === c && match.status !== 'ended') return match;
+    }
+    return null;
+  }
+
   private remove(m: Match): void {
     this.matches.delete(m.id);
     this.releaseCode(m);
