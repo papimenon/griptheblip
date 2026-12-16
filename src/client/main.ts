@@ -209,28 +209,51 @@ function spectate(target: { token: string } | { code: string }, name: string): v
 
 $('host').addEventListener('click', () => void createMatch(true));
 $('play').addEventListener('click', () => void createMatch(false));
-$('join').addEventListener('click', () => {
-  join(($('code') as HTMLInputElement).value, nameValue());
-});
-$('spectate').addEventListener('click', () => spectate({ code: ($('code') as HTMLInputElement).value }, nameValue()));
-/** Every action needs a name; Join and Spectate also need a code. */
+/** Join and Watch open a second step where the game code is typed; `codeMode` is what its submit does. */
+let codeMode: 'join' | 'spectate' = 'join';
+function showCodeEntry(mode: 'join' | 'spectate'): void {
+  codeMode = mode;
+  $('lobby-err').textContent = '';
+  $('code-title').textContent = mode === 'join' ? 'Join a game' : 'Watch a game';
+  $('code-submit').textContent = mode === 'join' ? 'Join' : 'Watch';
+  $('lobby-form').classList.add('hidden');
+  $('code-form').classList.remove('hidden');
+  syncLobby();
+  $('code').focus();
+}
+function showStart(): void {
+  $('lobby-err').textContent = '';
+  $('code-form').classList.add('hidden');
+  $('lobby-form').classList.remove('hidden');
+}
+$('join').addEventListener('click', () => showCodeEntry('join'));
+$('spectate').addEventListener('click', () => showCodeEntry('spectate'));
+$('code-back').addEventListener('click', showStart);
+/** Every action needs a name; the code screen's submit also needs a code. */
 function syncLobby(): void {
   const named = nameValue() !== '';
   const coded = ($('code') as HTMLInputElement).value.trim() !== '';
   ($('host') as HTMLButtonElement).disabled = !named;
   ($('play') as HTMLButtonElement).disabled = !named;
-  ($('join') as HTMLButtonElement).disabled = !(named && coded);
-  ($('spectate') as HTMLButtonElement).disabled = !(named && coded);
+  ($('join') as HTMLButtonElement).disabled = !named;
+  ($('spectate') as HTMLButtonElement).disabled = !named;
+  ($('code-submit') as HTMLButtonElement).disabled = !(named && coded);
 }
 $('lobby-form').addEventListener('input', syncLobby);
-$('lobby-form').addEventListener('submit', (e) => {
+$('lobby-form').addEventListener('submit', (e) => e.preventDefault());
+$('code-form').addEventListener('input', syncLobby);
+$('code-form').addEventListener('submit', (e) => {
   e.preventDefault();
-  if (!($('join') as HTMLButtonElement).disabled) $('join').click();
+  if (($('code-submit') as HTMLButtonElement).disabled) return;
+  const code = ($('code') as HTMLInputElement).value;
+  if (codeMode === 'join') join(code, nameValue());
+  else spectate({ code }, nameValue());
 });
 $('wait-leave').addEventListener('click', () => {
   send({ t: 'leave' });
   conn.leave(); // also cancels any pending retry or half-open socket so nothing rejoins behind our back
   me = null; // no longer in a match: later errors belong to the lobby
+  showStart();
   show('lobby');
 });
 $('end-back').addEventListener('click', () => {
@@ -594,7 +617,11 @@ if (params.get('view') === 'text') {
   $('arena-state').classList.add('state-text');
 }
 const qcode = params.get('code');
-if (qcode) ($('code') as HTMLInputElement).value = qcode.toUpperCase();
+if (qcode) {
+  // an invite link goes straight to the join-code step with the code filled in
+  ($('code') as HTMLInputElement).value = qcode.toUpperCase();
+  if (!saved) showCodeEntry('join');
+}
 const qspec = params.get('spectate');
 if (qspec) {
   // a spectator link is ready to open: join straight away (unless this tab is rejoining)

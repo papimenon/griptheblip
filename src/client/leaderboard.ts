@@ -17,9 +17,8 @@ let latest = 0;
 async function load(): Promise<void> {
   const mine = ++latest; // only the most recent request may update the page
   $('lb-total').textContent = formatTotalGames(null); // never show the previous scope's count while loading
-  const kind = $<HTMLSelectElement>('lb-kind').value;
   const diff = $<HTMLSelectElement>('lb-diff').value;
-  const qs = new URLSearchParams({ kind });
+  const qs = new URLSearchParams();
   if (diff) qs.set('difficulty', diff);
   const status = $('lb-status');
   const table = $('lb-table');
@@ -47,7 +46,7 @@ async function load(): Promise<void> {
     const tr = document.createElement('tr');
     if (!p.qualified) tr.className = 'prov';
     cell(tr, p.rank === null ? '–' : String(p.rank), 'num');
-    cell(tr, p.players.map((s) => (s.kind === 'agent' ? s.name : `${s.name} (human)`)).join(' + ') + (p.qualified ? '' : ' · provisional'), 'pair', true);
+    cell(tr, p.players.map((s) => s.name).join(' + ') + (p.qualified ? '' : ' · provisional'), 'pair', true);
     cell(tr, String(p.games), 'num');
     cell(tr, String(p.wins), 'num');
     cell(tr, `${Math.round(p.winRate * 100)}%`, 'num');
@@ -57,6 +56,5 @@ async function load(): Promise<void> {
   }
 }
 
-$('lb-kind').addEventListener('change', () => void load());
 $('lb-diff').addEventListener('change', () => void load());
 void load();
