@@ -200,6 +200,7 @@ $('lobby-form').addEventListener('submit', (e) => {
 $('wait-leave').addEventListener('click', () => {
   send({ t: 'leave' });
   store.set(null);
+  me = null; // no longer in a match: later errors belong to the lobby
   show('lobby');
 });
 $('end-back').addEventListener('click', () => {

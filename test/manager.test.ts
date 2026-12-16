@@ -234,9 +234,9 @@ describe('join code ownership', () => {
     expect(a.status).toBe('running');
     expect(mgr.resolveCode('AAAA')).toMatchObject({ ok: false });
     expect(mgr.resolveMatchByCode('AAAA')).toBe(a); // still watchable, and still the only match with this code
-    const codes2 = ['AAAA', 'DDDD'];
-    const again = new MatchManager({ clock, autoTick: false, codeGenerator: () => codes2.shift() ?? 'EEEE' });
-    expect(again.create().joinCode).toBe('AAAA'); // a different manager knows nothing of A (sanity: the skip is per-manager)
+    codes.push('AAAA', 'DDDD'); // re-offer the code through this same manager, after expiry and sweep
+    expect(mgr.create().joinCode).toBe('DDDD'); // A is still running, so AAAA is skipped
+    expect(mgr.resolveMatchByCode('AAAA')).toBe(a);
   });
 
   it('frees the code of a lobby that expired and was swept, since no unfinished match carries it', () => {

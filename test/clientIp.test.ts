@@ -24,6 +24,34 @@ describe('clientIp', () => {
   });
 });
 
+describe('clientIp canonicalisation', () => {
+  const via = (token: string, remote = '10.0.0.1') => clientIp(req(remote, `9.9.9.9, ${token}`), 1);
+  it('strips ports and brackets so reconnects share one key', () => {
+    expect(via('1.2.3.4:51234')).toBe('1.2.3.4');
+    expect(via('1.2.3.4:1')).toBe(via('1.2.3.4:65535'));
+    expect(via('[2001:db8::1]:443')).toBe('2001:db8:0:0:0:0:0:1');
+    expect(via('[2001:db8::1]')).toBe('2001:db8:0:0:0:0:0:1');
+  });
+  it('canonicalises IPv6 (case, zero compression) and unwraps IPv4-mapped addresses', () => {
+    expect(via('2001:DB8::1')).toBe(via('2001:0db8:0000:0000:0000:0000:0000:0001'));
+    expect(via('::1')).toBe('0:0:0:0:0:0:0:1');
+    expect(via('::ffff:1.2.3.4')).toBe('1.2.3.4');
+    expect(via('[::ffff:1.2.3.4]:80')).toBe('1.2.3.4');
+    expect(via('::ffff:0102:0304')).toBe('1.2.3.4');
+  });
+  it('trims whitespace', () => {
+    expect(via('   1.2.3.4  ')).toBe('1.2.3.4');
+  });
+  it('falls back to the canonical socket address when the selected token is not an IP', () => {
+    for (const bad of ['garbage', 'unknown', '1.2.3', '1.2.3.4.5', '999.1.1.1', '1.2.3.4:port', '[::1', 'a:b:c', '1.2.3.4 evil']) expect(via(bad, '::ffff:10.0.0.1'), bad).toBe('10.0.0.1');
+  });
+  it('canonicalises the socket address the same way', () => {
+    expect(clientIp(req('::ffff:10.0.0.1'))).toBe('10.0.0.1');
+    expect(clientIp(req('::FFFF:10.0.0.1'), 0)).toBe('10.0.0.1');
+    expect(clientIp(req('2001:DB8::1'))).toBe('2001:db8:0:0:0:0:0:1');
+  });
+});
+
 describe('GTB_TRUST_PROXY', () => {
   const env = (v?: string) => ({ GTB_API_KEYS: 'k', ...(v === undefined ? {} : { GTB_TRUST_PROXY: v }) });
   it('defaults to 0 and parses a hop count', () => {

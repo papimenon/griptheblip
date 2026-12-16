@@ -108,9 +108,12 @@ kubectl create secret generic gtb-keys --from-literal=GTB_API_KEYS="$(openssl ra
   spectate codes, 10/min) are keyed on the connecting socket address, and `X-Forwarded-For` is **ignored by default**
   because any client can forge it. Behind a proxy that would make every visitor share one limit, so set
   `GTB_TRUST_PROXY` to the number of proxies in front of the server (for example `1` for Fly.io or a single ingress). The
-  client address is then read from the right of `X-Forwarded-For`, skipping that many hops. Only set it when the
-  proxy overwrites or appends to that header; with a wrong (too high) value the header is not used if it is too short, and
-  with `0` all clients behind a proxy share one budget.
+  client address is then read from the right of `X-Forwarded-For`, skipping that many hops. Every request must
+  traverse **exactly** that many trusted proxies, each appending the address it saw, and direct access to the origin must be
+  blocked (firewall / private network), otherwise a client can send its own `X-Forwarded-For` and pick its rate-limit key.
+  A hop count that is too high selects entries the client supplied; one that is too low keys everyone on the proxy. An
+  entry that is not a valid IP address is ignored (the socket address is used), and ports, brackets and IPv4-mapped IPv6
+  are normalised. With `0` all clients behind a proxy share one budget.
 * **Logs** persist in the `/data` volume (`/data/matches/<id>.jsonl`). The `node` user (uid 1000) must be able to write it.
 * **Health check:** `GET /healthz` returns `{"ok":true}` (unauthenticated, no match info); the image `HEALTHCHECK` uses it.
 * **Graceful shutdown:** `node` is PID 1 and handles `SIGTERM`/`SIGINT` (closes connections, exits 0), so `docker stop` completes promptly.
