@@ -594,6 +594,43 @@ describe('spectate by join code', () => {
     for (const c of [a, b, late]) c.ws.close();
   });
 
+  it('keys the throttle on X-Forwarded-For only when a proxy is trusted', async () => {
+    const run = async (trustProxy: number | undefined) => {
+      const a = await startApp({ port: 0, apiKeys: [KEY_A], publicDir: join(tmpdir(), 'gtb-none'), logDir: mkdtempSync(join(tmpdir(), 'gtb-p-')), createsPerMinute: 2, codeFailuresPerMinute: 2, trustProxy });
+      try {
+        const url = a.url.replace('http', 'ws') + '/ws';
+        const attempt = async (xff: string) => {
+          const ws = new WebSocket(url, { headers: { 'x-forwarded-for': xff } });
+          const msgs: ServerMsg[] = [];
+          ws.on('message', (d) => msgs.push(JSON.parse(d.toString())));
+          await new Promise((r) => ws.once('open', r));
+          ws.send(JSON.stringify({ t: 'join', code: 'ZZZZ' }));
+          for (let i = 0; i < 100 && !msgs.length; i++) await sleep(20);
+          ws.close();
+          return (msgs[0] as Extract<ServerMsg, { t: 'error' }>).error;
+        };
+        // 2 failures from "client one", then the same client is blocked; "client two" arrives via the same proxy socket
+        const one = [await attempt('203.0.113.1'), await attempt('203.0.113.1'), await attempt('203.0.113.1')];
+        const two = await attempt('203.0.113.2');
+        const create = (xff: string) => fetch(a.url + '/api/matches', { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': xff }, body: '{}' }).then((r) => r.status);
+        const creates = [await create('203.0.113.1'), await create('203.0.113.1'), await create('203.0.113.1'), await create('203.0.113.2')];
+        return { one, two, creates };
+      } finally {
+        await a.close();
+      }
+    };
+    // untrusted (default): the header is ignored, so every visitor shares the proxy's budget
+    const open = await run(undefined);
+    expect(open.one).toEqual(['not_found', 'not_found', 'rate_limited']);
+    expect(open.two).toBe('rate_limited');
+    expect(open.creates).toEqual([201, 201, 429, 429]);
+    // trusted: one hop, so each forwarded client has its own budget
+    const trusted = await run(1);
+    expect(trusted.one).toEqual(['not_found', 'not_found', 'rate_limited']);
+    expect(trusted.two).toBe('not_found');
+    expect(trusted.creates).toEqual([201, 201, 429, 201]);
+  });
+
   it('shares a failed-lookup throttle across sockets for join and spectate-by-code', async () => {
     const small = await startApp({ port: 0, apiKeys: [KEY_A], publicDir: join(tmpdir(), 'gtb-none'), logDir: mkdtempSync(join(tmpdir(), 'gtb-t-')), createsPerMinute: 1000, codeFailuresPerMinute: 3 });
     try {

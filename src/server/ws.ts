@@ -5,12 +5,13 @@ import { WORK_TOGETHER, type Match, type Participant } from './match';
 import type { MatchManager } from './matchManager';
 import { resolveKind } from '../shared/kind';
 import { wsMessageSchema } from './schemas';
+import { clientIp } from './clientIp';
 import { FailureThrottle } from './throttle';
 
 const MAX_MSG_BYTES = 4096;
 
 /** Browser transport. Same Match verbs as the agent API; no extra privileges. */
-export function attachWebSocket(server: Server, manager: MatchManager, opts: { codeFailuresPerMinute?: number } = {}): WebSocketServer {
+export function attachWebSocket(server: Server, manager: MatchManager, opts: { codeFailuresPerMinute?: number; trustProxy?: number } = {}): WebSocketServer {
   /** failed code lookups (join and spectate-by-code), shared by every socket from one remote address */
   const codeFailures = new FailureThrottle(opts.codeFailuresPerMinute ?? 10);
   const wss = new WebSocketServer({ server, path: '/ws', maxPayload: MAX_MSG_BYTES });
@@ -22,7 +23,7 @@ export function attachWebSocket(server: Server, manager: MatchManager, opts: { c
     /** this socket's connection generation; once a newer socket attaches, this one is stale */
     let gen = 0;
     const msgTimes: number[] = [];
-    const ip = req.socket.remoteAddress ?? 'unknown';
+    const ip = clientIp(req, opts.trustProxy);
 
     const send = (m: ServerMsg) => {
       if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(m));
@@ -40,6 +41,7 @@ export function attachWebSocket(server: Server, manager: MatchManager, opts: { c
         role: p.role,
         message: p.role === 'player' ? WORK_TOGETHER : '',
         chat: m.cfg.chat.enabled && !p.restricted,
+        ...(p.restricted ? { restricted: true } : {}),
       });
       // attach() closes any older socket for this participant; its close event is then ignored.
       gen = m.attach(p, send, () => ws.close(4000, 'replaced by a newer connection'));

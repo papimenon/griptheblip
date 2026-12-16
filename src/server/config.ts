@@ -10,6 +10,8 @@ export interface ServerConfig {
   houseBots: number;
   /** if set, browser page requests on any other host are redirected here (for example play.griptheblip.com) */
   canonicalHost: string | null;
+  /** number of reverse proxies in front of the server whose X-Forwarded-For entries are trusted (0 = none, the default) */
+  trustProxy: number;
 }
 
 export class ConfigError extends Error {}
@@ -41,5 +43,7 @@ export function resolveServerConfig(env: NodeJS.ProcessEnv, argv: string[] = [],
   if (!Number.isInteger(houseBots) || houseBots < 0 || houseBots > 50) throw new ConfigError(`invalid GTB_HOUSE_BOTS: ${env.GTB_HOUSE_BOTS} (an integer 0-50)`);
   const canonicalHost = (env.GTB_CANONICAL_HOST ?? '').trim().toLowerCase() || null;
   if (canonicalHost !== null && !/^[a-z0-9.-]+(:\d+)?$/.test(canonicalHost)) throw new ConfigError(`invalid GTB_CANONICAL_HOST: ${env.GTB_CANONICAL_HOST} (a host name such as play.example.com)`);
-  return { port, host, apiKeys, logDir: env.GTB_LOG_DIR ?? resolve(cwd, 'data/matches'), dev, houseBots, canonicalHost };
+  const trustProxy = env.GTB_TRUST_PROXY === undefined || env.GTB_TRUST_PROXY === '' ? 0 : Number(env.GTB_TRUST_PROXY);
+  if (!Number.isInteger(trustProxy) || trustProxy < 0 || trustProxy > 10) throw new ConfigError(`invalid GTB_TRUST_PROXY: ${env.GTB_TRUST_PROXY} (the number of trusted proxy hops, an integer 0-10)`);
+  return { port, host, apiKeys, logDir: env.GTB_LOG_DIR ?? resolve(cwd, 'data/matches'), dev, houseBots, canonicalHost, trustProxy };
 }

@@ -93,7 +93,7 @@ export type ClientMsg =
   | { t: 'leave' };
 
 export type ServerMsg =
-  | { t: 'joined'; matchId: string; playerId: string; role: 'player' | 'spectator'; message: string; chat: boolean }
+  | { t: 'joined'; matchId: string; playerId: string; role: 'player' | 'spectator'; message: string; chat: boolean; /** a spectator who came in by player join code: arena view only */ restricted?: boolean }
   | { t: 'lobby'; players: number }
   | { t: 'state'; view: PlayerView }
   | { t: 'sstate'; view: SpectatorView }

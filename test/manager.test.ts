@@ -221,6 +221,35 @@ describe('join code ownership', () => {
     expect(mgr.resolveMatchByCode('AAAA')).toBeNull();
   });
 
+  it('keeps a running match\'s code reserved after the code is consumed, expired and swept', () => {
+    const clock = new FakeClock();
+    const codes = ['AAAA', 'AAAA', 'AAAA', 'BBBB'];
+    const mgr = new MatchManager({ clock, autoTick: false, maxActiveMatches: 1000, idleTimeoutMs: 24 * 3600_000, codeGenerator: () => codes.shift() ?? 'CCCC' });
+    const a = mgr.create();
+    fill(a);
+    expect(mgr.resolveCode('AAAA')).toEqual({ ok: false, error: 'consumed' }); // consumed: no longer joinable
+    expect(mgr.create().joinCode).toBe('BBBB'); // ...but not free to reissue (the AAAA offers were skipped)
+    clock.advance(20 * 60_000); // well past the 15 min join TTL
+    mgr.sweep(); // the expiry branch releases the join code, the running match survives
+    expect(a.status).toBe('running');
+    expect(mgr.resolveCode('AAAA')).toMatchObject({ ok: false });
+    expect(mgr.resolveMatchByCode('AAAA')).toBe(a); // still watchable, and still the only match with this code
+    const codes2 = ['AAAA', 'DDDD'];
+    const again = new MatchManager({ clock, autoTick: false, codeGenerator: () => codes2.shift() ?? 'EEEE' });
+    expect(again.create().joinCode).toBe('AAAA'); // a different manager knows nothing of A (sanity: the skip is per-manager)
+  });
+
+  it('frees the code of a lobby that expired and was swept, since no unfinished match carries it', () => {
+    const { mgr, clock } = sameCode();
+    const a = mgr.create();
+    clock.advance(16 * 60_000);
+    mgr.sweep();
+    expect(mgr.get(a.id)).toBeUndefined();
+    const b = mgr.create();
+    expect(b.joinCode).toBe('AAAA');
+    expect(mgr.resolveMatchByCode('AAAA')).toBe(b);
+  });
+
   it('an expired lobby cannot be watched by code, like it cannot be joined', () => {
     const { mgr, clock } = sameCode();
     mgr.create();

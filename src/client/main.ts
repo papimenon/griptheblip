@@ -37,6 +37,8 @@ const ring = new RingSmoother();
 let ws: WebSocket | null = null;
 let role: 'player' | 'spectator' = 'player';
 let chatOn = true;
+/** came in by the player join code: arena only, no events panel and no downloads */
+let publicWatch = false;
 let lastView: PlayerView | SpectatorView | PublicView | null = null;
 let sawPlaying = false;
 let joinCode = '';
@@ -161,6 +163,7 @@ function kind(): 'human' | 'agent' {
 
 function join(code: string, name: string): void {
   sound.unlock();
+  $('lobby-err').textContent = '';
   role = 'player';
   joinCode = code.toUpperCase();
   connect(() => send({ t: 'join', code: joinCode, name, kind: kind() }));
@@ -168,6 +171,7 @@ function join(code: string, name: string): void {
 
 function spectate(target: { token: string } | { code: string }, name: string): void {
   sound.unlock();
+  $('lobby-err').textContent = '';
   role = 'spectator';
   const t = 'token' in target ? { token: target.token.trim() } : { code: target.code.trim().toUpperCase() };
   connect(() => send({ t: 'spectate', ...t, name, kind: kind() }));
@@ -210,6 +214,7 @@ function handle(m: ServerMsg): void {
     case 'joined':
       role = m.role;
       chatOn = m.chat;
+      publicWatch = m.restricted === true;
       store.set({ matchId: m.matchId, playerId: m.playerId });
       me = { matchId: m.matchId, playerId: m.playerId };
       setupGameScreen(m.message);
@@ -255,6 +260,8 @@ function handle(m: ServerMsg): void {
 }
 
 function onError(code: string, message?: string): void {
+  // before we are in a match (a bad code, too many wrong codes, a refused join) the lobby is what the person is looking at
+  if (!me) return lobbyError(message ?? code);
   if (code === 'rate_limited') $('chat-notice').textContent = 'Slow down a little.';
   else if (code === 'too_long') $('chat-notice').textContent = 'That message is too long.';
   else if (code === 'disabled') $('chat-notice').textContent = 'Chat is off.';
@@ -266,13 +273,13 @@ function setupGameScreen(message: string): void {
   $('banner').textContent = message;
   $('chat-card').classList.toggle('hidden', !chatOn);
   $('pads').classList.toggle('hidden', role === 'spectator');
-  $('events-card').classList.toggle('hidden', role !== 'spectator');
+  $('events-card').classList.toggle('hidden', role !== 'spectator' || publicWatch);
   $('chat-title').textContent = role === 'spectator' ? 'Chat (spectator view)' : 'Chat with your partner';
   $('chat-form').classList.toggle('hidden', role === 'spectator');
   const legend = $('spec-legend');
   legend.classList.toggle('hidden', role !== 'spectator');
   if (role === 'spectator') {
-    legend.textContent = 'You are watching. Players see none of the game events shown on the right.';
+    legend.textContent = publicWatch ? 'You are watching the arena.' : 'You are watching. Players see none of the game events shown on the right.';
     $('banner').textContent = 'Waiting for players (0/2)…';
   }
 }
@@ -478,6 +485,7 @@ function onEnded(r: MatchResult): void {
         ? `The blip got away from us after ${r.roundsTotal} rounds in Grip the Blip, a two-player co-op game. Can you do better?`
         : 'I played Grip the Blip, a two-player co-op game for humans and AI.';
   $('end-share').classList.toggle('hidden', spectator);
+  $('end-downloads').classList.toggle('hidden', publicWatch);
   $('end-share-status').textContent = '';
   ($('end-replay') as HTMLAnchorElement).href = r.replay;
   ($('end-log') as HTMLAnchorElement).href = r.log;
