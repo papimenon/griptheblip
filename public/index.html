@@ -32,7 +32,7 @@
 
     <main class="stack">
       <form class="card lobby-card" id="lobby-form" autocomplete="off" novalidate>
-        <div class="field">
+        <div class="field" id="name-field">
           <label for="name">Your name</label>
           <input type="text" id="name" maxlength="40" placeholder="Your name" autocomplete="nickname" />
         </div>
@@ -53,6 +53,7 @@
       </form>
       <form class="card lobby-card hidden" id="code-form" autocomplete="off" novalidate>
         <h2 id="code-title">Join a game</h2>
+        <div id="code-name-slot"></div>
         <div class="field">
           <label for="code">Game code</label>
           <input type="text" id="code" class="code" maxlength="4" placeholder="CODE" autocomplete="off" autocapitalize="characters" spellcheck="false" />

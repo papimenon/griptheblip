@@ -26,8 +26,16 @@ const log = (seats: Record<string, unknown>, end: Record<string, unknown> | null
 describe('pairKey', () => {
   it('is unordered and case-insensitive', () => {
     expect(pairKey(ag('Ada'), ag('Bo'))).toBe(pairKey(ag('bo'), ag('ADA')));
-    expect(pairKey(ag('Ada'), hu('Ada'))).toBe(pairKey(hu('Ada'), ag('Ada'))); // kind is not part of identity
+    expect(pairKey(ag('Ada'), hu('Ada'))).toBe(pairKey(hu('Ada'), ag('Ada'))); // still unordered
     expect(pairKey(ag('Ada'), ag('Bo'))).not.toBe(pairKey(ag('Ada'), ag('Ada')));
+  });
+});
+
+describe('cross-kind aggregation', () => {
+  it('keeps a same-name human pair and agent pair apart', () => {
+    const rows = aggregate([rec(hu('Ada'), hu('Bo'), true, 1000), rec(ag('Ada'), ag('Bo'), false), rec(ag('bo'), ag('ADA'), true, 2000)], { minGames: 1 });
+    expect(rows).toHaveLength(2);
+    expect(rows.map((r) => r.games).sort()).toEqual([1, 2]);
   });
 });
 
