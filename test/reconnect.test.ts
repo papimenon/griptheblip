@@ -2,16 +2,17 @@ import { describe, expect, it } from 'vitest';
 import { BACKOFF_MAX_MS, OutQueue, backoffDelay, shouldReconnect } from '../src/client/reconnect';
 
 describe('reconnect backoff', () => {
-  it('starts around 0.5s and grows exponentially', () => {
-    expect(backoffDelay(0, () => 0)).toBe(250);
-    expect(backoffDelay(0, () => 0.999)).toBeLessThanOrEqual(500);
-    expect(backoffDelay(1, () => 0.999)).toBeLessThanOrEqual(1000);
-    expect(backoffDelay(2, () => 0.999)).toBeGreaterThan(backoffDelay(0, () => 0.999));
+  it('never waits less than 0.5s and grows exponentially', () => {
+    expect(backoffDelay(0, () => 0)).toBe(500);
+    expect(backoffDelay(0, () => 0.999)).toBeLessThanOrEqual(750);
+    expect(backoffDelay(1, () => 0)).toBe(1000);
+    expect(backoffDelay(2, () => 0)).toBe(2000);
+    for (let a = 0; a < 30; a++) expect(backoffDelay(a, () => 0)).toBeGreaterThanOrEqual(500);
   });
-  it('is capped near 10s with jitter', () => {
+  it('is capped at 10s', () => {
     for (const a of [5, 10, 100]) {
-      expect(backoffDelay(a, () => 0.999)).toBeLessThanOrEqual(BACKOFF_MAX_MS);
-      expect(backoffDelay(a, () => 0)).toBe(BACKOFF_MAX_MS / 2);
+      expect(backoffDelay(a, () => 0.999)).toBe(BACKOFF_MAX_MS);
+      expect(backoffDelay(a, () => 0)).toBe(BACKOFF_MAX_MS);
     }
   });
 });

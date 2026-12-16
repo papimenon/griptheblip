@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket, { type WebSocketServer } from 'ws';
 import { MatchManager } from '../src/server/matchManager';
 import { attachWebSocket } from '../src/server/ws';
@@ -51,11 +51,46 @@ describe('server heartbeat', () => {
     expect(wss.clients.size).toBe(0);
   });
 
-  it('stops the timer when the server closes', async () => {
-    await boot(50);
-    wss.close();
-    // no throw / no leaked interval keeping the process busy; closing twice via afterEach must be safe
-    await sleep(120);
-    expect(wss.clients.size).toBe(0);
+  it('clears the heartbeat interval when the server closes', async () => {
+    const created: unknown[] = [];
+    const cleared: unknown[] = [];
+    const realSet = globalThis.setInterval;
+    const realClear = globalThis.clearInterval;
+    globalThis.setInterval = ((fn: () => void, ms?: number) => {
+      const h = realSet(fn, ms);
+      if (ms === 50) created.push(h);
+      return h;
+    }) as typeof setInterval;
+    globalThis.clearInterval = ((h: Parameters<typeof clearInterval>[0]) => {
+      cleared.push(h);
+      realClear(h);
+    }) as typeof clearInterval;
+    try {
+      await boot(50);
+      expect(created).toHaveLength(1);
+      await new Promise<void>((r) => wss.close(() => r()));
+      expect(cleared).toContain(created[0]);
+    } finally {
+      globalThis.setInterval = realSet;
+      globalThis.clearInterval = realClear;
+    }
+  });
+});
+
+describe('close logging', () => {
+  it('quotes and truncates the client-controlled close reason (no log injection)', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const url = await boot(10_000);
+      const c = await open(url);
+      c.close(1000, `bye\nFAKE LOG LINE ${'x'.repeat(200)}`.slice(0, 120));
+      await sleep(100);
+      const line = log.mock.calls.map((a) => String(a[0])).find((l) => l.startsWith('ws close'));
+      expect(line).toBeDefined();
+      expect(line).not.toContain('\n');
+      expect(line).toContain('reason="bye\\nFAKE');
+    } finally {
+      log.mockRestore();
+    }
   });
 });

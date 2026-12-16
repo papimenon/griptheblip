@@ -170,7 +170,8 @@ export function attachWebSocket(server: Server, manager: MatchManager, opts: { c
     });
 
     ws.on('close', (code, reason) => {
-      console.log(`ws close code=${code} reason=${reason.toString() || '-'} ip=${ip}`);
+      // the close reason is client-controlled: log it as a quoted, truncated JSON string (no raw control chars / newlines)
+      console.log(`ws close code=${code} reason=${JSON.stringify(reason.toString().slice(0, 64))} ip=${JSON.stringify(ip)}`);
       try {
         if (match && me) match.disconnect(me, gen);
       } catch (e) {

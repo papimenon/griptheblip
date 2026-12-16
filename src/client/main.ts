@@ -15,7 +15,7 @@ import { Sound } from './audio';
 import { BounceCounter } from './bounce';
 import { clockLevel, formatClock } from './clock';
 import { RingSmoother, drawArena } from './render';
-import { CLOSE_REPLACED, OutQueue, backoffDelay, shouldReconnect } from './reconnect';
+import { Connection, type Identity, type SocketLike } from './connection';
 
 const $ = <T extends HTMLElement>(id: string): T => {
   const el = document.getElementById(id);
@@ -35,7 +35,6 @@ for (const ev of ['pointerdown', 'keydown', 'touchstart'] as const) {
 }
 const ring = new RingSmoother();
 
-let ws: WebSocket | null = null;
 let role: 'player' | 'spectator' = 'player';
 let chatOn = true;
 /** came in by the player join code: arena only, no events panel and no downloads */
@@ -51,14 +50,14 @@ const LANDING_URL = 'https://griptheblip.com/';
 const AGENT_GUIDE_URL = 'https://griptheblip.com/agents.md';
 
 const store = {
-  get(): { matchId: string; playerId: string } | null {
+  get(): Identity | null {
     try {
       return JSON.parse(sessionStorage.getItem('gtb') ?? 'null');
     } catch {
       return null;
     }
   },
-  set(v: { matchId: string; playerId: string } | null) {
+  set(v: Identity | null) {
     try {
       if (v) sessionStorage.setItem('gtb', JSON.stringify(v));
       else sessionStorage.removeItem('gtb');
@@ -68,12 +67,7 @@ const store = {
   },
 };
 
-/** chat typed while the socket is down; sent once the rejoin succeeds (inputs are never queued: a stale key press would be wrong) */
-const outbox = new OutQueue<ClientMsg>();
-let reconnecting = false;
-let attempt = 0;
-let retryTimer: ReturnType<typeof setTimeout> | null = null;
-/** spectator token from the link, so a spectator whose seat is gone can re-spectate */
+/** spectator token from the link, so a spectator whose seat is gone can re-spectate (also persisted with the session) */
 let spectateToken: string | null = null;
 
 function setConnBanner(text: string): void {
@@ -82,103 +76,39 @@ function setConnBanner(text: string): void {
   el.classList.toggle('hidden', text === '');
 }
 
-function send(m: ClientMsg): void {
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify(m));
-    return;
-  }
-  // not connected: say so instead of silently losing the action
-  if (m.t === 'chat' && reconnecting) {
-    outbox.push(m);
-    $('chat-notice').textContent = 'Reconnecting… your message will send when you are back.';
-  } else if (m.t === 'input' || m.t === 'press' || m.t === 'chat') {
-    $('chat-notice').textContent = 'Not connected. Reconnecting…';
-  }
-}
-
-function clearRetry(): void {
-  if (retryTimer) clearTimeout(retryTimer);
-  retryTimer = null;
-}
-
-/** Give up on the match: forget it and go back to the lobby with a reason. */
-function leaveMatch(message: string): void {
-  clearRetry();
-  reconnecting = false;
-  attempt = 0;
-  outbox.clear();
-  pressed.clear();
-  store.set(null);
-  me = null;
-  setConnBanner('');
-  lobbyError(message);
-}
-
-function tryRejoin(): void {
-  clearRetry();
-  const id = store.get();
-  if (!id) return;
-  connect(() => send({ t: 'rejoin', matchId: id.matchId, playerId: id.playerId }));
-}
-
-function scheduleReconnect(): void {
-  reconnecting = true;
-  setConnBanner('Reconnecting…');
-  clearRetry();
-  retryTimer = setTimeout(tryRejoin, backoffDelay(attempt++));
-}
-
-/** Retry right away (tab came back, network came back) instead of waiting out the backoff. */
-function retryNow(): void {
-  if (!reconnecting || !store.get()) return;
-  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
-  attempt = 0;
-  tryRejoin();
-}
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') retryNow();
-});
-window.addEventListener('online', retryNow);
-
-function connect(onOpen: () => void): void {
-  if (ws) {
-    // detach so the superseded socket's close does not trigger another reconnect
-    ws.onclose = ws.onerror = ws.onmessage = ws.onopen = null;
-    ws.close();
-  }
-  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  const sock = new WebSocket(`${proto}://${location.host}/ws`);
-  ws = sock;
-  sock.onopen = onOpen;
-  sock.onmessage = (ev) => {
-    let msg: ServerMsg;
-    try {
-      msg = JSON.parse(ev.data as string) as ServerMsg;
-    } catch {
-      console.warn('ignored malformed server message');
-      return;
-    }
-    handle(msg);
-  };
-  sock.onerror = () => console.warn('websocket error');
-  sock.onclose = (ev) => {
-    if (ws !== sock) return;
-    pressed.clear();
-    document.querySelectorAll('.pad.active').forEach((el) => el.classList.remove('active'));
-    if (ev.code === CLOSE_REPLACED) {
-      reconnecting = false;
-      clearRetry();
-      setConnBanner('This match is open in another tab. Close that tab or reload here to take over.');
-      return;
-    }
-    if (shouldReconnect({ ended, code: ev.code, hasIdentity: store.get() !== null })) {
-      scheduleReconnect();
-    } else if (!ended && !me) {
-      // dropped before we were in a match (lobby join/spectate, or a refused rejoin that already reset)
+const conn = new Connection({
+  open: () => new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`) as unknown as SocketLike,
+  store,
+  setTimer: (fn, ms) => setTimeout(fn, ms),
+  clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+  isEnded: () => ended,
+  inMatch: () => me !== null,
+  hello: () => ({ name: nameValue() || 'Spectator', kind: kind() }),
+  ui: {
+    banner: setConnBanner,
+    chatNotice: (t) => ($('chat-notice').textContent = t),
+    gone: (message) => {
+      me = null;
+      pressed.clear();
+      lobbyError(message);
+    },
+    replaced: () => setConnBanner('This match is open in another tab. Close that tab or reload here to take over.'),
+    droppedBeforeJoin: () => {
       if (!$('lobby-err').textContent) lobbyError('Connection lost. Check your network and try again.');
-    }
-  };
-}
+    },
+    disconnected: () => {
+      pressed.clear();
+      document.querySelectorAll('.pad.active').forEach((el) => el.classList.remove('active'));
+    },
+    message: (m, resumed) => handle(m, resumed),
+  },
+});
+const send = (m: ClientMsg): void => conn.send(m);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') conn.retryNow();
+});
+window.addEventListener('online', () => conn.retryNow());
+const connect = (onOpen: () => void): void => conn.connect(onOpen);
 
 function lobbyError(msg: string): void {
   $('lobby-err').textContent = msg;
@@ -272,7 +202,7 @@ function spectate(target: { token: string } | { code: string }, name: string): v
   $('lobby-err').textContent = '';
   role = 'spectator';
   const t = 'token' in target ? { token: target.token.trim() } : { code: target.code.trim().toUpperCase() };
-  spectateToken = 'token' in target ? t.token ?? null : null;
+  spectateToken = 'token' in target ? (t.token ?? null) : null;
   connect(() => send({ t: 'spectate', ...t, name, kind: kind() }));
 }
 
@@ -298,41 +228,33 @@ $('lobby-form').addEventListener('submit', (e) => {
 });
 $('wait-leave').addEventListener('click', () => {
   send({ t: 'leave' });
-  store.set(null);
+  conn.leave(); // also cancels any pending retry or half-open socket so nothing rejoins behind our back
   me = null; // no longer in a match: later errors belong to the lobby
   show('lobby');
 });
 $('end-back').addEventListener('click', () => {
-  store.set(null);
-  ws?.close();
+  conn.leave();
   location.href = '/';
 });
 
 // ---- messages --------------------------------------------------------------------
-function handle(m: ServerMsg): void {
+function handle(m: ServerMsg, resumed = false): void {
   switch (m.t) {
     case 'joined':
       role = m.role;
       chatOn = m.chat;
       publicWatch = m.restricted === true;
-      store.set({ matchId: m.matchId, playerId: m.playerId });
+      store.set({ matchId: m.matchId, playerId: m.playerId, role: m.role, ...(spectateToken ? { spectateToken } : {}) });
       me = { matchId: m.matchId, playerId: m.playerId };
-      if (reconnecting) {
+      if (resumed) {
         // back after a drop: keep whatever screen the person is on; the state that follows repaints it
-        reconnecting = false;
-        attempt = 0;
-        setConnBanner('');
         $('chat-notice').textContent = '';
         $('chat-card').classList.toggle('hidden', !chatOn);
-        if (!$('waiting').classList.contains('hidden') || !$('game').classList.contains('hidden')) {
-          for (const q of outbox.drain()) send(q);
-          break;
-        }
+        if (!$('waiting').classList.contains('hidden') || !$('game').classList.contains('hidden')) break;
       }
       setupGameScreen(m.message);
       setupWaiting();
       show(role === 'player' ? 'waiting' : 'game');
-      for (const q of outbox.drain()) send(q);
       break;
     case 'lobby':
       if (role === 'spectator' && !lastView) $('banner').textContent = `Waiting for players (${m.players}/2)…`;
@@ -373,15 +295,6 @@ function handle(m: ServerMsg): void {
 }
 
 function onError(code: string, message?: string): void {
-  if (reconnecting && code === 'not_found') {
-    // the seat is gone. A spectator link can still get a fresh view; anyone else is done with this match.
-    if (spectateToken && role === 'spectator') {
-      const token = spectateToken;
-      connect(() => send({ t: 'spectate', token, name: nameValue() || 'Spectator', kind: kind() }));
-      return;
-    }
-    return leaveMatch('That match is over or no longer available. Start or join another.');
-  }
   // before we are in a match (a bad code, too many wrong codes, a refused join) the lobby is what the person is looking at
   if (!me) return lobbyError(message ?? code);
   if (code === 'rate_limited') $('chat-notice').textContent = 'Slow down a little.';
@@ -667,11 +580,10 @@ requestAnimationFrame(frame);
 const saved = store.get();
 const qspecEarly = new URLSearchParams(location.search).get('spectate');
 if (saved) {
-  role = 'player';
-  if (qspecEarly) spectateToken = qspecEarly;
-  reconnecting = true; // a failed rejoin on load (match gone) returns to the lobby with a message
-  setConnBanner('Reconnecting…');
-  connect(() => send({ t: 'rejoin', matchId: saved.matchId, playerId: saved.playerId }));
+  role = saved.role ?? 'player';
+  spectateToken = saved.spectateToken ?? qspecEarly;
+  if (spectateToken && saved.role === 'spectator' && !saved.spectateToken) store.set({ ...saved, spectateToken });
+  conn.resume(); // if the match is gone this returns to the lobby with a message
   ($('code') as HTMLInputElement).value = '';
 }
 const params = new URLSearchParams(location.search);
