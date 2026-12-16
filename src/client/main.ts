@@ -216,13 +216,16 @@ function showCodeEntry(mode: 'join' | 'spectate'): void {
   $('lobby-err').textContent = '';
   $('code-title').textContent = mode === 'join' ? 'Join a game' : 'Watch a game';
   $('code-submit').textContent = mode === 'join' ? 'Join' : 'Watch';
+  // the name field moves onto this screen so a fresh invite link (empty name) can be completed without going Back
+  $('code-name-slot').appendChild($('name-field'));
   $('lobby-form').classList.add('hidden');
   $('code-form').classList.remove('hidden');
   syncLobby();
-  $('code').focus();
+  $((nameValue() === '' ? 'name' : 'code')).focus();
 }
 function showStart(): void {
   $('lobby-err').textContent = '';
+  $('lobby-form').insertBefore($('name-field'), $('lobby-form').firstChild);
   $('code-form').classList.add('hidden');
   $('lobby-form').classList.remove('hidden');
 }

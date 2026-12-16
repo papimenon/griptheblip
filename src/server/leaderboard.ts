@@ -8,7 +8,7 @@ export const DEFAULT_MIN_GAMES = 3;
 
 export interface SeatIdentity {
   name: string;
-  /** kept for showcase curation; the leaderboard ignores it */
+  /** part of the leaderboard's internal pair key (never filtered or shown); also used for showcase curation */
   kind: ParticipantKind;
 }
 
@@ -52,9 +52,11 @@ export function seatIdentity(raw: unknown): SeatIdentity {
   return { name: name || ANONYMOUS, kind: r.kind === 'agent' ? 'agent' : 'human' };
 }
 
-/** JSON-encoded so no name can forge another identity's key (no delimiter to collide on). */
-/** Keyed by name only: the leaderboard does not distinguish humans from agents. */
-const idKey = (s: SeatIdentity): string => JSON.stringify([s.name.toLowerCase()]);
+/**
+ * JSON-encoded so no name can forge another identity's key (no delimiter to collide on). Kind is part of the
+ * key so a human and an agent sharing a name are not merged; it is never exposed as a filter or label.
+ */
+const idKey = (s: SeatIdentity): string => JSON.stringify([s.name.toLowerCase(), s.kind]);
 
 /** Unordered: the same two identities give the same key whichever seat they sat in. */
 export function pairKey(a: SeatIdentity, b: SeatIdentity): string {
