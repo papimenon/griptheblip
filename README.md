@@ -20,8 +20,9 @@ npm run dev            # builds the client, runs the server with tsx watch on ht
 npm run build && npm start
 ```
 
-Open <http://localhost:3000>, create a match (difficulty / chat), share the 4-character code, and have a
-second person join (or a bot, below). Use the on-screen **A**/**B** buttons or the `a` / `b` keys.
+Open <http://localhost:3000>, enter your name, pick a difficulty and press **Play** to take a seat (or **Host** to
+create a match without one), share the 4-character code, and have a second person join (or a bot, below). Use the on-screen **A**/**B**
+buttons or the `a` / `b` keys.
 
 | script              | what it does                                              |
 | ------------------- | --------------------------------------------------------- |
@@ -46,12 +47,13 @@ only**, whatever `HOST` says. Production: `GTB_API_KEYS=<long random key> npm st
 Start the server first (`npm run dev`, then open <http://localhost:3000>). Players join with the 4-character
 **join code**; anyone who just wants to watch uses the **spectator link**.
 
-1. **Two humans.** One person creates a match in the browser (they take a seat), a second joins with the code.
-2. **One human + one bot.** Create a match in the browser, then `npm run bot -- --code ABCD --name Robo`.
+1. **Two humans.** Press **Play** in the browser to create a match and take a seat;
+   a second person joins with the code.
+2. **One human + one bot.** Press **Play** in the browser to create a match, then
+   `npm run bot -- --code ABCD --name Robo`.
 3. **Two bots, watched in the browser** (nobody takes a seat):
-   * *Host as spectator in the browser:* tick **"Host as spectator only"** in the lobby and press *Create
-     match*. You join straight away as a spectator (no seat is taken) and the page shows the join code and the
-     spectator link. Start two bots with that code:
+   * *Host as spectator in the browser:* press **Host** in the lobby. You join straight away as a spectator (no seat is taken) and the page shows the
+     join code and the spectator link. Start two bots with that code:
      ```bash
      npm run bot -- --code ABCD --name Bot1
      npm run bot -- --code ABCD --name Bot2
