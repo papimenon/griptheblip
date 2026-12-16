@@ -1,8 +1,18 @@
 import type { ClientMsg, ServerMsg } from '../shared/types';
-import { CLOSE_REPLACED, OutQueue, backoffDelay, shouldReconnect } from './reconnect';
+import { CLOSE_REPLACED, backoffDelay, shouldReconnect } from './reconnect';
 
 /** server chat allows one message per second; queued chat is released slower than that */
 export const CHAT_PACE_MS = 1100;
+/** a sent chat that is neither echoed nor rejected within this long is reported as possibly lost */
+export const CHAT_ACK_TIMEOUT_MS = 5000;
+/** a chat is sent at most this many times (rate-limit retries and reconnects included) */
+export const CHAT_MAX_ATTEMPTS = 3;
+const CHAT_QUEUE_MAX = 20;
+
+interface ChatEntry {
+  text: string;
+  attempts: number;
+}
 
 export interface SocketLike {
   readyState: number;
@@ -25,6 +35,7 @@ export interface Identity {
 export interface ConnectionDeps {
   open(): SocketLike;
   store: { get(): Identity | null; set(v: Identity | null): void };
+  now(): number;
   setTimer(fn: () => void, ms: number): unknown;
   clearTimer(h: unknown): void;
   rand?: () => number;
@@ -63,9 +74,14 @@ export class Connection {
   private phase: 'rejoin' | 'respectate' = 'rejoin';
   private attempt = 0;
   private retry: unknown = null;
-  private flushTimer: unknown = null;
-  private lastFlushed: ClientMsg | null = null;
-  private readonly outbox = new OutQueue<ClientMsg>();
+  // Chat delivery: ONE queue for all outgoing chat, one message outstanding at a time, paced.
+  private readonly chatQueue: ChatEntry[] = [];
+  private pending: ChatEntry | null = null;
+  private ackTimer: unknown = null;
+  private paceTimer: unknown = null;
+  private lastChatAt = -Infinity;
+  /** true once the server has confirmed this socket as a participant (`joined`) */
+  private ready = false;
 
   constructor(private readonly d: ConnectionDeps) {}
 
@@ -79,9 +95,10 @@ export class Connection {
   /** a fresh join/spectate; supersedes any recovery in progress */
   connect(onOpen: () => void): void {
     this.cancelTimers();
+    this.resetChat();
+    if (this.recovering) this.d.ui.banner('');
     this.recovering = false;
     this.attempt = 0;
-    this.outbox.clear();
     this.open(onOpen);
   }
 
@@ -100,8 +117,7 @@ export class Connection {
     this.detachAndClose();
     this.recovering = false;
     this.attempt = 0;
-    this.lastFlushed = null;
-    this.outbox.clear();
+    this.resetChat();
     this.d.store.set(null);
     this.d.ui.banner('');
   }
@@ -115,16 +131,27 @@ export class Connection {
   }
 
   send(m: ClientMsg): void {
+    if (m.t === 'chat') return this.sendChat(m.text);
     if (this.isOpen) {
       this.sock?.send(JSON.stringify(m));
       return;
     }
-    if (m.t === 'chat' && this.recovering) {
-      this.outbox.push(m);
-      this.d.ui.chatNotice('Reconnecting… your message will send when you are back.');
-    } else if (m.t === 'input' || m.t === 'press' || m.t === 'chat') {
+    if (m.t === 'input' || m.t === 'press') this.d.ui.chatNotice('Not connected. Reconnecting…');
+  }
+
+  /** all outgoing chat, fresh or retried, goes through here */
+  sendChat(text: string): void {
+    if (!this.isOpen && !this.recovering) {
       this.d.ui.chatNotice('Not connected. Reconnecting…');
+      return;
     }
+    if (this.chatQueue.length >= CHAT_QUEUE_MAX) {
+      this.d.ui.chatNotice('Too many unsent messages. Wait a moment.');
+      return;
+    }
+    this.chatQueue.push({ text, attempts: 0 });
+    if (!this.isOpen) this.d.ui.chatNotice('Reconnecting… your message will send when you are back.');
+    this.pump();
   }
 
   private open(onOpen: () => void): void {
@@ -162,8 +189,19 @@ export class Connection {
 
   private cancelTimers(): void {
     if (this.retry !== null) this.d.clearTimer(this.retry);
-    if (this.flushTimer !== null) this.d.clearTimer(this.flushTimer);
-    this.retry = this.flushTimer = null;
+    this.retry = null;
+  }
+
+  private resetChat(): void {
+    this.chatQueue.length = 0;
+    this.pending = null;
+    this.stopChatTimers();
+  }
+
+  private stopChatTimers(): void {
+    if (this.ackTimer !== null) this.d.clearTimer(this.ackTimer);
+    if (this.paceTimer !== null) this.d.clearTimer(this.paceTimer);
+    this.ackTimer = this.paceTimer = null;
   }
 
   private tryConnect(): void {
@@ -188,6 +226,10 @@ export class Connection {
   private onClose(code: number): void {
     this.d.ui.disconnected();
     this.cancelTimers();
+    this.ready = false;
+    this.stopChatTimers();
+    // a chat that was sent but never confirmed may or may not have arrived: retry it first rather than lose it
+    if (this.pending) this.settleChat('closed');
     if (code === CLOSE_REPLACED) {
       this.recovering = false;
       this.d.ui.replaced();
@@ -214,18 +256,19 @@ export class Connection {
       }
       return;
     }
-    if (m.t === 'error' && this.lastFlushed?.t === 'chat') {
-      const lost = this.lastFlushed;
-      this.lastFlushed = null;
-      if (m.error === 'rate_limited') {
-        this.outbox.unshift(lost);
-        this.scheduleFlush();
-      } else {
-        this.d.ui.chatNotice(`Message not sent: ${lost.text}`);
-      }
+    if (this.pending && m.t === 'chat' && m.entry.from === 'you') {
+      // our own echo (a partner's chat never settles ours)
+      this.pending = null;
+      if (this.ackTimer !== null) this.d.clearTimer(this.ackTimer);
+      this.ackTimer = null;
+      this.d.ui.message(m, false);
+      this.pump();
       return;
     }
-    if (m.t === 'chat') this.lastFlushed = null;
+    if (this.pending && m.t === 'error') {
+      this.settleChat(m.error);
+      return;
+    }
     const resumed = this.recovering && m.t === 'joined';
     if (resumed) {
       this.recovering = false;
@@ -233,22 +276,55 @@ export class Connection {
       this.phase = 'rejoin';
       this.d.ui.banner('');
     }
+    if (m.t === 'joined') this.ready = true;
     this.d.ui.message(m, resumed);
-    if (m.t === 'joined') this.flush();
+    if (m.t === 'joined') this.pump();
   }
 
-  private scheduleFlush(): void {
-    if (this.flushTimer === null && this.outbox.length) this.flushTimer = this.d.setTimer(() => this.flush(), CHAT_PACE_MS);
+  /**
+   * The outstanding chat was rejected (`reason` is the server's error), or the socket closed / the
+   * ack timed out. Retry it first in line while attempts remain; otherwise tell the person.
+   */
+  private settleChat(reason: string): void {
+    const e = this.pending;
+    this.pending = null;
+    if (this.ackTimer !== null) this.d.clearTimer(this.ackTimer);
+    this.ackTimer = null;
+    if (!e) return;
+    const retryable = reason === 'rate_limited' || reason === 'closed';
+    if (retryable && e.attempts < CHAT_MAX_ATTEMPTS) {
+      this.chatQueue.unshift(e);
+      this.pump();
+    } else if (reason === 'timeout' || reason === 'closed') {
+      this.d.ui.chatNotice(`Message may not have been sent: ${e.text}`);
+      this.pump();
+    } else {
+      this.d.ui.chatNotice(`Message not sent: ${e.text}`);
+      this.pump();
+    }
   }
 
-  /** release queued chat one message per CHAT_PACE_MS so the server's rate limit accepts each */
-  private flush(): void {
-    this.flushTimer = null;
-    if (!this.isOpen) return;
-    const next = this.outbox.shift();
-    if (!next) return;
-    this.lastFlushed = next;
-    this.sock?.send(JSON.stringify(next));
-    this.scheduleFlush();
+  /** send the next queued chat if nothing is outstanding, the socket is ready, and the pace allows */
+  private pump(): void {
+    if (this.pending || this.paceTimer !== null || !this.ready || !this.isOpen) return;
+    const e = this.chatQueue[0];
+    if (!e) return;
+    const wait = this.lastChatAt + CHAT_PACE_MS - this.d.now();
+    if (wait > 0) {
+      this.paceTimer = this.d.setTimer(() => {
+        this.paceTimer = null;
+        this.pump();
+      }, wait);
+      return;
+    }
+    this.chatQueue.shift();
+    e.attempts++;
+    this.pending = e;
+    this.lastChatAt = this.d.now();
+    this.sock?.send(JSON.stringify({ t: 'chat', text: e.text }));
+    this.ackTimer = this.d.setTimer(() => {
+      this.ackTimer = null;
+      this.settleChat('timeout');
+    }, CHAT_ACK_TIMEOUT_MS);
   }
 }
