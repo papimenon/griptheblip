@@ -391,7 +391,7 @@ function addPlayerChat(e: ChatEntryPlayer): void {
   appendMessage(line(e.from === 'you' ? 'You' : 'Partner', e.from, e.text, e.t));
 }
 function addSpectatorChat(e: ChatEntrySpectator): void {
-  const label = `${e.from} · seat ${e.seat ?? '?'} · ${e.kind}`;
+  const label = `${e.from} · seat ${e.seat ?? '?'}`;
   appendMessage(line(label, e.kind === 'agent' ? 'partner' : 'you', e.text, e.t));
 }
 function addMarker(text: string, at: number): void {
