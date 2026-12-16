@@ -305,7 +305,7 @@ export function createHttpServer(deps: HttpDeps): Server {
       const pid = req.headers['x-player-id'];
       const tok = req.headers['x-spectator-token'];
       const hasCred = authenticate(req, deps.apiKeys, (k) => deps.house.principalForKey(k)) !== null;
-      const isParticipant = typeof pid === 'string' && m.participants.has(pid);
+      const isParticipant = typeof pid === 'string' && m.participants.get(pid)?.restricted === false;
       const isSpectator = typeof tok === 'string' && tok.length > 0 && timingSafeEqual(digest(tok), digest(m.spectatorToken));
       if (!hasCred && !isParticipant && !isSpectator) {
         const gave = req.headers['authorization'] || req.headers['x-api-key'] || pid || tok;

@@ -5,11 +5,14 @@ import { WORK_TOGETHER, type Match, type Participant } from './match';
 import type { MatchManager } from './matchManager';
 import { resolveKind } from '../shared/kind';
 import { wsMessageSchema } from './schemas';
+import { FailureThrottle } from './throttle';
 
 const MAX_MSG_BYTES = 4096;
 
 /** Browser transport. Same Match verbs as the agent API; no extra privileges. */
-export function attachWebSocket(server: Server, manager: MatchManager): WebSocketServer {
+export function attachWebSocket(server: Server, manager: MatchManager, opts: { codeFailuresPerMinute?: number } = {}): WebSocketServer {
+  /** failed code lookups (join and spectate-by-code), shared by every socket from one remote address */
+  const codeFailures = new FailureThrottle(opts.codeFailuresPerMinute ?? 10);
   const wss = new WebSocketServer({ server, path: '/ws', maxPayload: MAX_MSG_BYTES });
 
   wss.on('connection', (ws: WebSocket, req) => {
@@ -19,6 +22,7 @@ export function attachWebSocket(server: Server, manager: MatchManager): WebSocke
     /** this socket's connection generation; once a newer socket attaches, this one is stale */
     let gen = 0;
     const msgTimes: number[] = [];
+    const ip = req.socket.remoteAddress ?? 'unknown';
 
     const send = (m: ServerMsg) => {
       if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(m));
@@ -35,7 +39,7 @@ export function attachWebSocket(server: Server, manager: MatchManager): WebSocke
         playerId: p.id,
         role: p.role,
         message: p.role === 'player' ? WORK_TOGETHER : '',
-        chat: m.cfg.chat.enabled,
+        chat: m.cfg.chat.enabled && !p.restricted,
       });
       // attach() closes any older socket for this participant; its close event is then ignored.
       gen = m.attach(p, send, () => ws.close(4000, 'replaced by a newer connection'));
@@ -49,8 +53,10 @@ export function attachWebSocket(server: Server, manager: MatchManager): WebSocke
       switch (msg.t) {
         case 'join': {
           if (me) return fail('already_joined');
+          if (codeFailures.blocked(ip)) return fail('rate_limited', 'Too many wrong codes. Try again in a minute.');
           const r = manager.resolveCode(msg.code);
           if (!r.ok) {
+            codeFailures.fail(ip);
             const text = { expired: 'That code has expired.', consumed: 'That match already has two players.', not_found: 'No match with that code.' }[r.error];
             return fail(r.error, text);
           }
@@ -62,9 +68,15 @@ export function attachWebSocket(server: Server, manager: MatchManager): WebSocke
         }
         case 'spectate': {
           if (me) return fail('already_joined');
-          const m = msg.token !== undefined ? manager.resolveSpectator(msg.token) : manager.resolveSpectatorByCode(msg.code ?? '');
-          if (!m) return fail('not_found', msg.token !== undefined ? 'No match with that spectator link.' : 'No match with that code.');
-          const res = m.addParticipant({ name: msg.name?.trim() || 'Spectator', kind: kindOf(msg.kind), role: 'spectator', via: 'ws' });
+          const byCode = msg.token === undefined;
+          if (byCode && codeFailures.blocked(ip)) return fail('rate_limited', 'Too many wrong codes. Try again in a minute.');
+          const m = byCode ? manager.resolveMatchByCode(msg.code ?? '') : manager.resolveSpectator(msg.token ?? '');
+          if (!m) {
+            if (byCode) codeFailures.fail(ip);
+            return fail('not_found', byCode ? 'No match with that code.' : 'No match with that spectator link.');
+          }
+          // the join code is a player capability: it only buys the public arena view, never the spectator token's extras
+          const res = m.addParticipant({ name: msg.name?.trim() || 'Spectator', kind: kindOf(msg.kind), role: 'spectator', restricted: byCode, via: 'ws' });
           if (!res.ok) return fail(res.error);
           enter(m, res.participant);
           return;

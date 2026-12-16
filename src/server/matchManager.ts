@@ -76,9 +76,15 @@ export class MatchManager {
       let c = '';
       if (this.opts.codeGenerator) c = this.opts.codeGenerator(length);
       else for (let j = 0; j < length; j++) c += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
-      if (!this.codes.has(c)) return c;
+      // a code is never reissued while any unfinished match still carries it, so a code names one match
+      if (!this.codes.has(c) && !this.codeInUse(c)) return c;
     }
     throw new Error('could not allocate a join code');
+  }
+
+  private codeInUse(code: string): boolean {
+    for (const m of this.matches.values()) if (m.joinCode === code && m.status !== 'ended') return true;
+    return false;
   }
 
   expiresAt(m: Match): number {
@@ -121,11 +127,17 @@ export class MatchManager {
     return match && match.status !== 'ended' ? match : null;
   }
 
-  /** Watch by the short player join code (works while the match lobby is open and once it is running). */
-  resolveSpectatorByCode(code: string): Match | null {
+  /**
+   * Find the match a player join code names, for watching. Codes are unique among unfinished
+   * matches (see newCode), so this agrees with `resolveCode`. A lobby match honours the same
+   * expiry as joining; once running it can be watched until it ends.
+   */
+  resolveMatchByCode(code: string): Match | null {
     const c = String(code ?? '').trim().toUpperCase();
-    for (const match of this.matches.values()) {
-      if (match.joinCode === c && match.status !== 'ended') return match;
+    for (const m of this.matches.values()) {
+      if (m.joinCode !== c || m.status === 'ended') continue;
+      if (m.status === 'lobby' && this.clock.now() >= this.expiresAt(m)) continue;
+      return m;
     }
     return null;
   }

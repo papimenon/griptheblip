@@ -22,6 +22,9 @@ export interface PlayerView {
   countdown_s: number;
 }
 
+/** What anyone holding only the player join code may watch: the arena, with no floor holder, no failed-round count, no chat. */
+export type PublicView = Omit<PlayerView, 'floor' | 'inputs'>;
+
 export interface SpectatorView extends Omit<PlayerView, 'floor' | 'inputs'> {
   floor: Seat | 'free';
   failedRounds: number;
@@ -94,6 +97,7 @@ export type ServerMsg =
   | { t: 'lobby'; players: number }
   | { t: 'state'; view: PlayerView }
   | { t: 'sstate'; view: SpectatorView }
+  | { t: 'pstate'; view: PublicView }
   | { t: 'chat'; entry: ChatEntryPlayer }
   | { t: 'schat'; entry: ChatEntrySpectator }
   | { t: 'marker'; text: string; at: number }

@@ -450,6 +450,11 @@ export class Engine {
     return { ...this.baseView(), floor, inputs: ['A', 'B'] };
   }
 
+  /** The code-spectator's view: only what the arena itself shows. */
+  publicView(): Omit<PlayerView, 'floor' | 'inputs'> {
+    return this.baseView();
+  }
+
   spectatorView(): SpectatorView {
     return { ...this.baseView(), floor: this.holder ?? 'free', failedRounds: this.failedRounds };
   }

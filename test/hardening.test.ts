@@ -25,6 +25,7 @@ beforeAll(async () => {
     maxPollsPerAgent: 2,
     maxPollsGlobal: 3,
     createsPerMinute: 1000,
+    codeFailuresPerMinute: 100_000,
   });
 });
 afterAll(async () => {
@@ -498,6 +499,25 @@ describe('closing the tab before the match starts', () => {
 });
 
 describe('spectate by join code', () => {
+  const wsUrl = () => app.url.replace('http', 'ws') + '/ws';
+  const open = async (url = wsUrl()) => {
+    const ws = new WebSocket(url);
+    const msgs: ServerMsg[] = [];
+    ws.on('message', (d) => msgs.push(JSON.parse(d.toString())));
+    await new Promise((r) => ws.once('open', r));
+    const until = async (fn: () => boolean) => {
+      for (let i = 0; i < 150 && !fn(); i++) await sleep(20);
+      expect(fn()).toBe(true);
+    };
+    return { ws, msgs, until, send: (m: object) => ws.send(JSON.stringify(m)) };
+  };
+  const enter = async (msg: object, url?: string) => {
+    const c = await open(url);
+    c.send(msg);
+    await c.until(() => c.msgs.some((x) => x.t === 'joined' || x.t === 'error'));
+    return c;
+  };
+
   it('accepts a code or a token but not both or neither', () => {
     const ok = (o: object) => wsMessageSchema.safeParse({ t: 'spectate', ...o }).success;
     expect(ok({ code: 'ABCD' })).toBe(true);
@@ -506,19 +526,96 @@ describe('spectate by join code', () => {
     expect(ok({})).toBe(false);
   });
 
-  it('lets a spectator watch with the join code, and rejects an unknown code', async () => {
+  it('joins as a spectator without taking a seat, and rejects an unknown code', async () => {
     const m = await createMatch(app.url, 'standard');
-    const watch = async (msg: object) => {
-      const ws = new WebSocket(app.url.replace('http', 'ws') + '/ws');
-      const msgs: ServerMsg[] = [];
-      ws.on('message', (d) => msgs.push(JSON.parse(d.toString())));
-      await new Promise((r) => ws.once('open', r));
-      ws.send(JSON.stringify(msg));
-      for (let i = 0; i < 100 && !msgs.length; i++) await sleep(20);
-      ws.close();
-      return msgs;
-    };
-    expect((await watch({ t: 'spectate', code: m.joinCode.toLowerCase(), name: 'W' })).some((x) => x.t === 'joined')).toBe(true);
-    expect((await watch({ t: 'spectate', code: 'ZZZZ' }))[0]).toMatchObject({ t: 'error', error: 'not_found' });
+    const a = await enter({ t: 'join', code: m.joinCode, name: 'Ann' });
+    const w = await enter({ t: 'spectate', code: m.joinCode.toLowerCase(), name: 'Watcher' });
+    expect(w.msgs.find((x) => x.t === 'joined')).toMatchObject({ role: 'spectator', chat: false });
+    await w.until(() => w.msgs.some((x) => x.t === 'lobby'));
+    expect(w.msgs.find((x) => x.t === 'lobby')).toMatchObject({ players: 1 }); // the watcher is not a player
+    // the second seat is still free: Bea joins and the match starts with exactly Ann + Bea
+    const b = await enter({ t: 'join', code: m.joinCode, name: 'Bea' });
+    expect(b.msgs.find((x) => x.t === 'joined')).toMatchObject({ role: 'player' });
+    const bad = await enter({ t: 'spectate', code: 'ZZZZ' });
+    expect(bad.msgs[0]).toMatchObject({ t: 'error', error: 'not_found' });
+    for (const c of [a, b, w, bad]) c.ws.close();
+  });
+
+  it('a running match can be watched by code, with the public arena view only', async () => {
+    const m = await createMatch(app.url, 'standard');
+    const a = await enter({ t: 'join', code: m.joinCode, name: 'Ann' });
+    const b = await enter({ t: 'join', code: m.joinCode, name: 'Bea' });
+    const pub = await enter({ t: 'spectate', code: m.joinCode, name: 'Pat' }); // joins after the match started
+    const priv = await enter({ t: 'spectate', token: m.spectatorToken, name: 'Sam' });
+    await pub.until(() => pub.msgs.some((x) => x.t === 'pstate'));
+    await priv.until(() => priv.msgs.some((x) => x.t === 'sstate'));
+    a.send({ t: 'chat', text: 'secret plan' });
+    await priv.until(() => priv.msgs.some((x) => x.t === 'schat'));
+    await sleep(300);
+    // the token spectator sees seats, names, chat; the code spectator gets none of it
+    expect(priv.msgs.some((x) => x.t === 'schatlog' || x.t === 'schat')).toBe(true);
+    const seen = new Set(pub.msgs.map((x) => x.t));
+    for (const t of ['sstate', 'schat', 'schatlog', 'marker', 'chat', 'chatlog', 'state'] as const) expect(seen.has(t), t).toBe(false);
+    const raw = JSON.stringify(pub.msgs);
+    expect(raw).not.toMatch(/secret plan|"floor"|failedRounds|"from":"Ann"|"seat"/);
+    const pv = pub.msgs.find((x) => x.t === 'pstate') as Extract<ServerMsg, { t: 'pstate' }>;
+    expect(pv.view).not.toHaveProperty('floor');
+    expect(pv.view).not.toHaveProperty('inputs');
+    // a code spectator cannot act as a player
+    pub.send({ t: 'chat', text: 'hi' });
+    pub.send({ t: 'input', input: 'A', state: 'down' });
+    await sleep(100);
+    expect(pub.msgs.some((x) => x.t === 'chat')).toBe(false);
+    for (const c of [a, b, pub, priv]) c.ws.close();
+  });
+
+  it('a code spectator\'s id does not unlock the match export, the token spectator\'s does', async () => {
+    const m = await createMatch(app.url, 'standard');
+    const a = await enter({ t: 'join', code: m.joinCode, name: 'Ann' });
+    const b = await enter({ t: 'join', code: m.joinCode, name: 'Bea' });
+    const pub = await enter({ t: 'spectate', code: m.joinCode, name: 'Pat' });
+    const pubId = (pub.msgs.find((x) => x.t === 'joined') as Extract<ServerMsg, { t: 'joined' }>).playerId;
+    a.send({ t: 'leave' }); // abandons the running match
+    await pub.until(() => pub.msgs.some((x) => x.t === 'ended'));
+    const exp = (h: Record<string, string>) => fetch(`${app.url}/api/matches/${m.matchId}/export?format=json`, { headers: h });
+    expect((await exp({ 'x-player-id': pubId })).status).toBe(403);
+    expect((await exp({ 'x-spectator-token': m.spectatorToken })).status).toBe(200);
+    for (const c of [a, b, pub]) c.ws.close();
+  });
+
+  it('a finished match can no longer be watched by code', async () => {
+    const m = await createMatch(app.url, 'standard');
+    const a = await enter({ t: 'join', code: m.joinCode, name: 'Ann' });
+    const b = await enter({ t: 'join', code: m.joinCode, name: 'Bea' });
+    a.send({ t: 'leave' });
+    await b.until(() => b.msgs.some((x) => x.t === 'ended'));
+    const late = await enter({ t: 'spectate', code: m.joinCode });
+    expect(late.msgs[0]).toMatchObject({ t: 'error', error: 'not_found' });
+    for (const c of [a, b, late]) c.ws.close();
+  });
+
+  it('shares a failed-lookup throttle across sockets for join and spectate-by-code', async () => {
+    const small = await startApp({ port: 0, apiKeys: [KEY_A], publicDir: join(tmpdir(), 'gtb-none'), logDir: mkdtempSync(join(tmpdir(), 'gtb-t-')), createsPerMinute: 1000, codeFailuresPerMinute: 3 });
+    try {
+      const url = small.url.replace('http', 'ws') + '/ws';
+      const errors: string[] = [];
+      // each attempt is a fresh socket, so the per-socket message limit never helps
+      for (const msg of [{ t: 'join', code: 'AAAA' }, { t: 'spectate', code: 'BBBB' }, { t: 'join', code: 'CCCC' }, { t: 'spectate', code: 'DDDD' }, { t: 'join', code: 'EEEE' }]) {
+        const c = await enter(msg, url);
+        errors.push((c.msgs[0] as Extract<ServerMsg, { t: 'error' }>).error);
+        c.ws.close();
+      }
+      expect(errors).toEqual(['not_found', 'not_found', 'not_found', 'rate_limited', 'rate_limited']);
+      // blocked even for a real code, and the spectator-token path is untouched
+      const m = await createMatch(small.url, 'standard');
+      const blocked = await enter({ t: 'join', code: m.joinCode }, url);
+      expect(blocked.msgs[0]).toMatchObject({ t: 'error', error: 'rate_limited' });
+      const tok = await enter({ t: 'spectate', token: m.spectatorToken }, url);
+      expect(tok.msgs.find((x) => x.t === 'joined')).toBeTruthy();
+      blocked.ws.close();
+      tok.ws.close();
+    } finally {
+      await small.close();
+    }
   });
 });

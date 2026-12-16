@@ -6,6 +6,7 @@ import type {
   InputName,
   MatchResult,
   PlayerView,
+  PublicView,
   ServerMsg,
   SpectatorView,
 } from '../shared/types';
@@ -36,7 +37,7 @@ const ring = new RingSmoother();
 let ws: WebSocket | null = null;
 let role: 'player' | 'spectator' = 'player';
 let chatOn = true;
-let lastView: PlayerView | SpectatorView | null = null;
+let lastView: PlayerView | SpectatorView | PublicView | null = null;
 let sawPlaying = false;
 let joinCode = '';
 let ended = false;
@@ -222,6 +223,7 @@ function handle(m: ServerMsg): void {
       onView(m.view);
       break;
     case 'sstate':
+    case 'pstate':
       onView(m.view);
       break;
     case 'chatlog':
@@ -275,7 +277,7 @@ function setupGameScreen(message: string): void {
   }
 }
 
-function onView(v: PlayerView | SpectatorView): void {
+function onView(v: PlayerView | SpectatorView | PublicView): void {
   lastView = v;
   // before any status handling, so a bounce on the final tick (won/lost) still sounds; the engine stops counting after that
   const fresh = bounces.update(v.dot.bounces);
@@ -308,6 +310,8 @@ function onView(v: PlayerView | SpectatorView): void {
   if ('inputs' in v) {
     $('pad-A').classList.toggle('dim', v.floor === 'partner');
     $('pad-B').classList.toggle('dim', v.floor === 'partner');
+  } else if (!('floor' in v)) {
+    $('banner').textContent = 'Watching';
   } else {
     const holder = v.floor === 'free' ? 'nobody' : `seat ${v.floor}`;
     $('banner').textContent = `Failed rounds: ${v.failedRounds} · floor: ${holder}`;
@@ -321,7 +325,7 @@ function onView(v: PlayerView | SpectatorView): void {
  * screen readers on request). It holds exactly the fields of the view the server sent, nothing more.
  */
 const f1 = (n: number) => (Math.round(n * 10) / 10).toFixed(1);
-function writeStateText(v: PlayerView | SpectatorView): void {
+function writeStateText(v: PlayerView | SpectatorView | PublicView): void {
   const lines = [
     `status: ${v.status}`,
     `round: ${v.round} of ${v.rounds_total}`,
@@ -332,8 +336,8 @@ function writeStateText(v: PlayerView | SpectatorView): void {
     `blip: x ${f1(v.dot.x)}, y ${f1(v.dot.y)}, r ${f1(v.dot.r)}`,
     `border_glow: ${v.border_glow}`,
     `ring: ${v.ring.toFixed(2)}`,
-    `floor: ${v.floor}`,
   ];
+  if ('floor' in v) lines.push(`floor: ${v.floor}`);
   if ('inputs' in v) lines.push(`inputs: ${v.inputs.join(', ')}`);
   const text = lines.join('\n');
   const el = $('arena-state');
