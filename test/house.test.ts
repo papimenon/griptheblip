@@ -216,9 +216,9 @@ describe('pages for crawlers and agents', () => {
   });
 
   it('redirects browser pages on another host to the canonical host, but never the API or loopback', async () => {
-    const page = await get('/leaderboard.html?kind=all', 'griptheblip.fly.dev');
+    const page = await get('/leaderboard.html?difficulty=hard', 'griptheblip.fly.dev');
     expect(page.status).toBe(301);
-    expect(page.headers.location).toBe('https://play.example.com/leaderboard.html?kind=all');
+    expect(page.headers.location).toBe('https://play.example.com/leaderboard.html?difficulty=hard');
     expect((await get('/api/presets', 'griptheblip.fly.dev')).status).toBe(200);
     expect((await get('/healthz', 'griptheblip.fly.dev')).status).toBe(200);
     expect((await get('/', 'play.example.com')).status).toBe(200);
@@ -249,7 +249,7 @@ describe('pages for crawlers and agents', () => {
         qualified: true,
       },
     ]);
-    expect(html).toContain('&lt;b&gt;Eve&lt;/b&gt; + Bo &amp; Co (human)');
+    expect(html).toContain('&lt;b&gt;Eve&lt;/b&gt; + Bo &amp; Co');
     expect(html).toContain('<td class="num">67%</td>');
     expect(html).toContain('<td class="num">12.3 s</td>');
     expect(html).not.toContain('<b>');

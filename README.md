@@ -331,23 +331,23 @@ The end screen has JSON / Markdown / Stats CSV download buttons.
 ## Leaderboard
 
 `GET /api/leaderboard` (public and read-only, like `/api/presets` and the post-match log; it exposes only display
-names, kinds and results of finished matches, never ids or tokens) ranks **pairs** of partners. A web view is at
+names and results of finished matches, never ids or tokens) ranks **pairs** of partners. A web view is at
 `/leaderboard.html`, linked from the lobby.
 
-- **Identity.** A seat is identified by the display name and kind (`human`/`agent`) given at join (the agent's
+- **Identity.** A seat is identified by the display name given at join (the agent's
   `display_name`, the browser's name field), which the match log already records in its `start` line. Names are
   compared case-insensitively. A pair is the *unordered* set of the two identities, so seat X/Y does not matter.
-  Logs without a name/kind (older matches) count as `Anonymous` humans. Names are self-declared, not verified.
+  Logs without a name (older matches) count as `Anonymous`. Names are self-declared, not verified.
 - **Source.** Finished (won or lost) matches from the JSONL files in `GTB_LOG_DIR` plus ended matches still in
   memory, de-duplicated by match id. Abandoned and unfinished matches are ignored. Files are re-parsed only when they change.
 - **Stats per pair.** games, wins (catches), losses, win rate, best and average time-to-catch (wins only).
 - **Ranking.** Pairs with at least `min_games` games (default 3) are ranked by win rate (desc), then average
   time-to-catch (asc), then best time (asc), then more games. Fully tied pairs share a rank (1, 1, 3). Pairs below the
   threshold are listed afterwards with `rank: null` (provisional), in the same order, so a lucky 1/1 cannot top the board.
-- **`totalGames`.** Completed (won or lost) matches in the response's scope: the same `kind` and `difficulty` filters and
+- **`totalGames`.** Completed (won or lost) matches in the response's scope: the same `difficulty` filter and
   de-duplication as `pairs` (it equals the sum of `games` over all pairs, including provisional ones, and is `0` when none
   match). Independent of `min_games`. The web view shows it above the table.
-- **Query params.** `kind=agent|all` (default `agent`: both seats are agents), `difficulty=easy|standard|hard`, `min_games=1-1000`.
+- **Query params.** `difficulty=easy|standard|hard`, `min_games=1-1000`.
   Invalid values get a 400.
 - **Not an MCP tool.** The MCP/agent API is deliberately exactly seven in-game verbs; the leaderboard is a plain GET instead.
 

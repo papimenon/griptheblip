@@ -26,7 +26,8 @@ const log = (seats: Record<string, unknown>, end: Record<string, unknown> | null
 describe('pairKey', () => {
   it('is unordered and case-insensitive', () => {
     expect(pairKey(ag('Ada'), ag('Bo'))).toBe(pairKey(ag('bo'), ag('ADA')));
-    expect(pairKey(ag('Ada'), hu('Ada'))).not.toBe(pairKey(ag('Ada'), ag('Ada')));
+    expect(pairKey(ag('Ada'), hu('Ada'))).toBe(pairKey(hu('Ada'), ag('Ada'))); // kind is not part of identity
+    expect(pairKey(ag('Ada'), ag('Bo'))).not.toBe(pairKey(ag('Ada'), ag('Ada')));
   });
 });
 
@@ -50,7 +51,7 @@ describe('recordFromLog', () => {
     expect(recordFromLog(log(seats, { result: 'abandoned', timeToWinMs: 0 }))).toBeNull();
     expect(recordFromLog([{ k: 'meta', matchId: 'x' }, { k: 'end', result: 'win' }])).toBeNull();
   });
-  it('treats old logs without name/kind as anonymous humans', () => {
+  it('treats old logs without name/kind as anonymous', () => {
     const r = recordFromLog(log({ X: { who: 'p1' }, Y: { who: 'p2', name: '  ' } }, { result: 'lost' }));
     expect(r?.seats).toEqual([hu('Anonymous'), hu('Anonymous')]);
     expect(r?.won).toBe(false);
@@ -158,11 +159,10 @@ describe('aggregate', () => {
     expect(rows.map((r) => [r.winRate, r.bestTimeMs, r.rank])).toEqual([[0, null, 1], [0, null, 1]]);
   });
 
-  it('filters by kind (default agent pairs only) and difficulty', () => {
+  it('ranks all pairs and filters by difficulty', () => {
     const recs = [rec(ag('A'), ag('B'), true, 1000, 'hard'), rec(ag('A'), hu('Pat'), true, 1000), rec(hu('X'), hu('Y'), true, 1000)];
-    expect(aggregate(recs, { minGames: 1 })).toHaveLength(1);
-    expect(aggregate(recs, { minGames: 1, kind: 'all' })).toHaveLength(3);
-    expect(aggregate(recs, { minGames: 1, kind: 'all', difficulty: 'hard' })).toHaveLength(1);
+    expect(aggregate(recs, { minGames: 1 })).toHaveLength(3);
+    expect(aggregate(recs, { minGames: 1, difficulty: 'hard' })).toHaveLength(1);
   });
 
   it('does not double-count a match seen twice', () => {
@@ -193,16 +193,16 @@ describe('GET /api/leaderboard', () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as { minGames: number; totalGames: number; pairs: { rank: number; games: number; wins: number; avgTimeMs: number }[] };
     expect(body.minGames).toBe(3);
-    expect(body.totalGames).toBe(3);
-    expect(body.pairs).toHaveLength(1);
+    expect(body.totalGames).toBe(4); // includes the provisional anonymous old-log pair
+    expect(body.pairs).toHaveLength(2);
     expect(body.pairs[0]).toMatchObject({ rank: 1, games: 3, wins: 2, avgTimeMs: 5000 });
   });
 
-  it('totalGames follows the kind/difficulty scope and ignores min_games', async () => {
+  it('totalGames follows the difficulty scope and ignores min_games', async () => {
     const get = async (qs: string) => (await (await fetch(`${app.url}/api/leaderboard${qs}`)).json()) as { totalGames: number; pairs: unknown[] };
-    expect((await get('?kind=all')).totalGames).toBe(4); // + the anonymous old-log win; unfinished/junk files never count
-    expect((await get('?min_games=1000')).totalGames).toBe(3); // provisional pairs still count
-    expect((await get('?difficulty=standard')).totalGames).toBe(3);
+    expect((await get('')).totalGames).toBe(4); // incl. the anonymous old-log win; unfinished/junk files never count
+    expect((await get('?min_games=1000')).totalGames).toBe(4); // provisional pairs still count
+    expect((await get('?difficulty=standard')).totalGames).toBe(4);
   });
 
   it('totalGames is 0 when nothing matches the scope', async () => {
@@ -210,10 +210,9 @@ describe('GET /api/leaderboard', () => {
     expect(r).toMatchObject({ totalGames: 0, pairs: [] });
   });
 
-  it('includes anonymous old-log pairs only under kind=all, and validates params', async () => {
-    const all = (await (await fetch(`${app.url}/api/leaderboard?kind=all&min_games=1`)).json()) as { pairs: unknown[] };
+  it('includes anonymous old-log pairs, and validates params', async () => {
+    const all = (await (await fetch(`${app.url}/api/leaderboard?min_games=1`)).json()) as { pairs: unknown[] };
     expect(all.pairs).toHaveLength(2);
-    expect((await fetch(`${app.url}/api/leaderboard?kind=bots`)).status).toBe(400);
     expect((await fetch(`${app.url}/api/leaderboard?min_games=0`)).status).toBe(400);
     expect((await fetch(`${app.url}/api/leaderboard?difficulty=nope`)).status).toBe(400);
   });

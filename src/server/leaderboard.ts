@@ -6,10 +6,9 @@ import type { LogLine } from './eventLog';
 /** Pairs need at least this many finished games to be ranked (fewer = "provisional"). */
 export const DEFAULT_MIN_GAMES = 3;
 
-export type KindFilter = 'agent' | 'all';
-
 export interface SeatIdentity {
   name: string;
+  /** kept for showcase curation; the leaderboard ignores it */
   kind: ParticipantKind;
 }
 
@@ -41,7 +40,6 @@ export interface PairStats {
 
 export interface LeaderboardOptions {
   minGames?: number;
-  kind?: KindFilter;
   difficulty?: string;
 }
 
@@ -55,7 +53,8 @@ export function seatIdentity(raw: unknown): SeatIdentity {
 }
 
 /** JSON-encoded so no name can forge another identity's key (no delimiter to collide on). */
-const idKey = (s: SeatIdentity): string => JSON.stringify([s.kind, s.name.toLowerCase()]);
+/** Keyed by name only: the leaderboard does not distinguish humans from agents. */
+const idKey = (s: SeatIdentity): string => JSON.stringify([s.name.toLowerCase()]);
 
 /** Unordered: the same two identities give the same key whichever seat they sat in. */
 export function pairKey(a: SeatIdentity, b: SeatIdentity): string {
@@ -92,7 +91,6 @@ export function recordFromLog(lines: readonly LogLine[]): MatchRecord | null {
  */
 export function aggregate(records: readonly MatchRecord[], opts: LeaderboardOptions = {}): PairStats[] {
   const minGames = Math.max(1, Math.floor(opts.minGames ?? DEFAULT_MIN_GAMES));
-  const kind = opts.kind ?? 'agent';
   const seen = new Set<string>();
   const acc = new Map<string, { players: [SeatIdentity, SeatIdentity]; games: number; wins: number; timed: number; sum: number; best: number }>();
 
@@ -102,7 +100,6 @@ export function aggregate(records: readonly MatchRecord[], opts: LeaderboardOpti
       seen.add(r.matchId);
     }
     if (opts.difficulty && r.difficulty !== opts.difficulty) continue;
-    if (kind === 'agent' && !r.seats.every((s) => s.kind === 'agent')) continue;
     const key = pairKey(r.seats[0], r.seats[1]);
     let e = acc.get(key);
     if (!e) {

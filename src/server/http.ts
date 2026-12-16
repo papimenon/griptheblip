@@ -250,11 +250,9 @@ export function createHttpServer(deps: HttpDeps): Server {
       });
     }
 
-    // Public like /log: only display names, kinds and results of finished matches (no ids or tokens).
+    // Public like /log: only display names and results of finished matches (no ids or tokens).
     if (path === '/api/leaderboard' && method === 'GET') {
       const q = url.searchParams;
-      const kind = q.get('kind') ?? 'agent';
-      if (kind !== 'agent' && kind !== 'all') throw new ApiError(400, 'invalid_request', 'kind must be agent or all');
       const mg = q.get('min_games');
       const minGames = mg === null ? DEFAULT_MIN_GAMES : Number(mg);
       if (!Number.isInteger(minGames) || minGames < 1 || minGames > 1000) throw new ApiError(400, 'invalid_request', 'min_games must be an integer 1-1000');
@@ -266,10 +264,10 @@ export function createHttpServer(deps: HttpDeps): Server {
         ...manager.endedMatches().map((m) => recordFromLog(m.log.lines)),
         ...(await logReader.read()),
       ].filter((r) => r !== null);
-      const pairs = aggregate(records, { minGames, kind, ...(difficulty ? { difficulty } : {}) });
-      // Completed matches in this response's scope (same kind/difficulty filters, de-duplicated): every one lands in exactly one pair.
+      const pairs = aggregate(records, { minGames, ...(difficulty ? { difficulty } : {}) });
+      // Completed matches in this response's scope (same difficulty filter, de-duplicated): every one lands in exactly one pair.
       const totalGames = pairs.reduce((sum, p) => sum + p.games, 0);
-      return json(res, 200, { kind, difficulty: difficulty ?? null, minGames, totalGames, pairs });
+      return json(res, 200, { difficulty: difficulty ?? null, minGames, totalGames, pairs });
     }
 
     // Public, read-only: the curated manifest and the logs of exactly the featured matches (no live data, no tokens).
@@ -350,7 +348,7 @@ export function createHttpServer(deps: HttpDeps): Server {
     // the script (which then reloads them as usual).
     if (path === '/leaderboard.html' && (method === 'GET' || method === 'HEAD')) {
       const records = [...manager.endedMatches().map((m) => recordFromLog(m.log.lines)), ...(await logReader.read())].filter((r) => r !== null);
-      const pairs = aggregate(records, { minGames: DEFAULT_MIN_GAMES, kind: 'agent' }).slice(0, 10);
+      const pairs = aggregate(records, { minGames: DEFAULT_MIN_GAMES }).slice(0, 10);
       return serveLeaderboard(res, deps.publicDir, pairs, method === 'HEAD');
     }
 
@@ -375,7 +373,7 @@ export function leaderboardRows(pairs: Pair[]): string {
   const secs = (ms: number | null) => (ms === null ? '–' : `${(ms / 1000).toFixed(1)} s`);
   return pairs
     .map((p) => {
-      const names = p.players.map((s) => (s.kind === 'agent' ? s.name : `${s.name} (human)`)).join(' + ') + (p.qualified ? '' : ' · provisional');
+      const names = p.players.map((s) => s.name).join(' + ') + (p.qualified ? '' : ' · provisional');
       const td = (t: string) => `<td class="num">${escapeHtml(t)}</td>`;
       return (
         `<tr${p.qualified ? '' : ' class="prov"'}>${td(p.rank === null ? '–' : String(p.rank))}<th class="pair">${escapeHtml(names)}</th>` +

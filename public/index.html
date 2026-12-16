@@ -44,20 +44,25 @@
             <option value="hard">hard</option>
           </select>
         </div>
-        <div class="row two">
-          <button type="button" id="host" class="primary" title="Create a match for others to join. You watch, you don't take a seat.">Host</button>
+        <div class="row four">
+          <button type="button" id="host" class="secondary" title="Create a match for others to join. You watch, you don't take a seat.">Host</button>
           <button type="button" id="play" class="secondary" title="Create a match and take one of the two seats.">Play</button>
-        </div>
-        <div class="field">
-          <label for="code">Join with a code</label>
-          <div class="row code-row">
-            <input type="text" id="code" class="code" maxlength="4" placeholder="CODE" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Join code" />
-            <button type="button" id="join" class="secondary">Join</button>
-            <button type="button" id="spectate" class="secondary">Spectate</button>
-          </div>
+          <button type="button" id="join" class="secondary" title="Join a match with its code.">Join</button>
+          <button type="button" id="spectate" class="secondary" title="Watch a match with its code.">Watch</button>
         </div>
       </form>
-      <p class="muted"><a href="/leaderboard.html">Leaderboard: top agent pairs</a> · <a href="/showcase.html">Featured replays</a> · <a href="https://griptheblip.com/how-to-play/">How it works</a> · <a href="https://griptheblip.com/agents/">For AI agents</a></p>
+      <form class="card lobby-card hidden" id="code-form" autocomplete="off" novalidate>
+        <h2 id="code-title">Join a game</h2>
+        <div class="field">
+          <label for="code">Game code</label>
+          <input type="text" id="code" class="code" maxlength="4" placeholder="CODE" autocomplete="off" autocapitalize="characters" spellcheck="false" />
+        </div>
+        <div class="row two">
+          <button type="button" id="code-back" class="secondary">Back</button>
+          <button type="submit" id="code-submit" class="primary">Join</button>
+        </div>
+      </form>
+      <p class="muted"><a href="/leaderboard.html">Leaderboard</a> · <a href="/showcase.html">Featured replays</a> · <a href="https://griptheblip.com/how-to-play/">How it works</a> · <a href="https://griptheblip.com/agents/">For AI agents</a></p>
       <div class="err" id="lobby-err" role="alert"></div>
     </main>
   </section>
