@@ -169,6 +169,19 @@ describe('Connection leave', () => {
 });
 
 const echo = (text: string, from: 'you' | 'partner' = 'you') => ({ t: 'chat', entry: { from, text, t: 1 } });
+/** ids the client attached to chat sends, in send order */
+const sentIds = (s: FakeSocket) => s.sent.filter((m) => m.t === 'chat').map((m) => m.id as string);
+/** the server accepts the chat with this text (its most recent send) */
+const ack = (s: FakeSocket, text: string) => {
+  const m = [...s.sent].reverse().find((x) => x.t === 'chat' && x.text === text);
+  s.recv(echo(text));
+  s.recv({ t: 'chat_ack', id: m?.id });
+};
+/** the server rejects a chat; `which` picks the nth chat sent (default: the latest) */
+const reject = (s: FakeSocket, error: string, which = -1) => {
+  const ids = sentIds(s);
+  s.recv({ t: 'error', error, id: ids.at(which) });
+};
 const chats = (s: FakeSocket) => s.sent.filter((m) => m.t === 'chat').map((m) => m.text);
 
 /** a joined, open connection */
@@ -192,11 +205,11 @@ describe('Connection chat delivery', () => {
     const t = live();
     for (const x of ['a', 'b', 'c']) t.conn.send({ t: 'chat', text: x });
     expect(chats(t.last())).toEqual(['a']);
-    t.last().recv(echo('a'));
+    ack(t.last(), 'a');
     expect(chats(t.last())).toEqual(['a']); // pace not yet elapsed
     t.fire();
     expect(chats(t.last())).toEqual(['a', 'b']);
-    t.last().recv(echo('b'));
+    ack(t.last(), 'b');
     t.fire();
     expect(chats(t.last())).toEqual(['a', 'b', 'c']);
   });
@@ -204,7 +217,7 @@ describe('Connection chat delivery', () => {
   it('paces queued chat even when the clock has not moved (>= 1.1s between sends)', () => {
     const t = live();
     t.conn.send({ t: 'chat', text: 'a' });
-    t.last().recv(echo('a'));
+    ack(t.last(), 'a');
     t.conn.send({ t: 'chat', text: 'b' });
     expect(chats(t.last())).toEqual(['a']);
     t.advance(CHAT_PACE_MS - 1);
@@ -217,12 +230,12 @@ describe('Connection chat delivery', () => {
   it('fresh chat cannot starve a queued retry: the retried message stays at the head', () => {
     const t = live();
     t.conn.send({ t: 'chat', text: 'A' });
-    t.last().recv({ t: 'error', error: 'rate_limited' });
+    reject(t.last(), 'rate_limited');
     t.conn.send({ t: 'chat', text: 'fresh1' });
     t.conn.send({ t: 'chat', text: 'fresh2' });
     t.fire();
     expect(chats(t.last())).toEqual(['A', 'A']); // A retried before any fresh message
-    t.last().recv(echo('A'));
+    ack(t.last(), 'A');
     t.fire();
     expect(chats(t.last())).toEqual(['A', 'A', 'fresh1']);
   });
@@ -233,9 +246,9 @@ describe('Connection chat delivery', () => {
     t.conn.send({ t: 'chat', text: 'B' });
     t.advance(CHAT_PACE_MS * 2); // reply is late, longer than the pace
     expect(chats(t.last())).toEqual(['A']); // B is NOT sent while A is outstanding
-    t.last().recv({ t: 'error', error: 'rate_limited' });
+    reject(t.last(), 'rate_limited');
     expect(chats(t.last())).toEqual(['A', 'A']); // pace already elapsed: A goes again, still ahead of B
-    t.last().recv(echo('A'));
+    ack(t.last(), 'A');
     t.fire();
     expect(chats(t.last())).toEqual(['A', 'A', 'B']);
   });
@@ -244,7 +257,7 @@ describe('Connection chat delivery', () => {
     const t = live();
     t.conn.send({ t: 'chat', text: 'mine' });
     t.last().recv(echo('hello', 'partner'));
-    t.last().recv({ t: 'error', error: 'rate_limited' }); // still ours that is outstanding
+    reject(t.last(), 'rate_limited'); // still ours that is outstanding
     t.fire();
     expect(chats(t.last())).toEqual(['mine', 'mine']);
     expect(t.ui.msgs.some(([m]) => m.t === 'chat')).toBe(true); // partner chat still shown
@@ -264,7 +277,7 @@ describe('Connection chat delivery', () => {
     t.last().recv(joined);
     t.fire();
     expect(chats(t.last())).toEqual(['A']);
-    t.last().recv(echo('A'));
+    ack(t.last(), 'A');
     t.fire();
     expect(chats(t.last())).toEqual(['A', 'B']);
   });
@@ -273,11 +286,11 @@ describe('Connection chat delivery', () => {
     const t = live();
     t.conn.send({ t: 'chat', text: 'A' });
     for (let i = 1; i < CHAT_MAX_ATTEMPTS; i++) {
-      t.last().recv({ t: 'error', error: 'rate_limited' });
+      reject(t.last(), 'rate_limited');
       t.fire();
     }
     expect(chats(t.last())).toHaveLength(CHAT_MAX_ATTEMPTS);
-    t.last().recv({ t: 'error', error: 'rate_limited' });
+    reject(t.last(), 'rate_limited');
     expect(t.ui.notices.at(-1)).toBe('Message not sent: A');
     expect(t.timers.filter((x) => x.live && x.ms === CHAT_PACE_MS)).toHaveLength(0);
     expect(chats(t.last())).toHaveLength(CHAT_MAX_ATTEMPTS);
@@ -294,7 +307,7 @@ describe('Connection chat delivery', () => {
   it('tells the person when chat is rejected for good', () => {
     const t = live();
     t.conn.send({ t: 'chat', text: 'too long' });
-    t.last().recv({ t: 'error', error: 'too_long' });
+    reject(t.last(), 'too_long');
     expect(t.ui.notices.at(-1)).toBe('Message not sent: too long');
     expect(chats(t.last())).toEqual(['too long']);
   });
@@ -308,6 +321,72 @@ describe('Connection chat delivery', () => {
     expect(chats(t.last())).toEqual([]);
     t.last().recv(joined);
     expect(chats(t.last())).toEqual(['later']);
+  });
+});
+
+describe('Connection chat: replies are matched to their own message', () => {
+  /** A is sent, never answered, times out; B is then sent while A's reply is still in flight */
+  function stalledA() {
+    const t = live();
+    t.conn.send({ t: 'chat', text: 'A' });
+    t.conn.send({ t: 'chat', text: 'B' });
+    t.fire(); // 5s ack timeout for A
+    expect(t.ui.notices.at(-1)).toBe('Message may not have been sent: A');
+    expect(chats(t.last())).toEqual(['A', 'B']); // B went out after the stall
+    return t;
+  }
+
+  it("a late ack for timed-out A does not acknowledge outstanding B (B's rate-limit is still retried)", () => {
+    const t = stalledA();
+    const [idA, idB] = sentIds(t.last());
+    t.last().recv({ t: 'chat_ack', id: idA }); // A accepted after all
+    t.last().recv({ t: 'error', error: 'rate_limited', id: idB }); // B rejected
+    t.fire();
+    expect(chats(t.last())).toEqual(['A', 'B', 'B']); // B retried, not lost
+    expect(t.ui.notices.some((n) => n.includes('Message not sent: B'))).toBe(false);
+    t.last().recv({ t: 'chat_ack', id: sentIds(t.last())[2] });
+    expect(t.ui.msgs.some(([m]) => m.t === 'error')).toBe(false);
+  });
+
+  it('a late error for timed-out A is ignored and does not disturb outstanding B', () => {
+    const t = stalledA();
+    const [idA, idB] = sentIds(t.last());
+    t.last().recv({ t: 'error', error: 'rate_limited', id: idA });
+    expect(t.timers.filter((x) => x.live && x.ms === CHAT_PACE_MS)).toHaveLength(0);
+    expect(chats(t.last())).toEqual(['A', 'B']);
+    t.last().recv({ t: 'chat_ack', id: idB });
+    expect(t.ui.notices.at(-1)).toBe('Message may not have been sent: A');
+  });
+
+  it('errors without an id are not chat replies and reach the UI untouched', () => {
+    const t = live();
+    t.conn.send({ t: 'chat', text: 'A' });
+    t.last().recv({ t: 'error', error: 'bad_message' });
+    expect(t.ui.msgs.at(-1)?.[0]).toMatchObject({ t: 'error', error: 'bad_message' });
+    ack(t.last(), 'A');
+  });
+
+  it('the queue cap counts the outstanding message, so requeueing it on close never exceeds the cap', () => {
+    const t = live();
+    for (let i = 0; i < 20; i++) t.conn.send({ t: 'chat', text: `m${i}` });
+    expect(t.ui.notices).not.toContain('Too many unsent messages. Wait a moment.');
+    t.conn.send({ t: 'chat', text: 'm20' }); // 1 outstanding + 19 queued = full
+    expect(t.ui.notices.at(-1)).toBe('Too many unsent messages. Wait a moment.');
+    t.last().drop(); // outstanding goes back: still 20 in total
+    t.conn.send({ t: 'chat', text: 'm21' });
+    expect(t.ui.notices.at(-1)).toBe('Too many unsent messages. Wait a moment.');
+    t.fire();
+    t.last().open();
+    t.last().recv(joined);
+    const delivered: string[] = [];
+    for (let i = 0; i < 20; i++) {
+      t.fire(); // pace timer: the next queued chat goes out
+      const sent = chats(t.last());
+      const next = sent[sent.length - 1] as string;
+      delivered.push(next);
+      ack(t.last(), next);
+    }
+    expect(delivered).toEqual(Array.from({ length: 20 }, (_, i) => `m${i}`));
   });
 });
 

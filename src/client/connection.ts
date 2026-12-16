@@ -10,6 +10,8 @@ export const CHAT_MAX_ATTEMPTS = 3;
 const CHAT_QUEUE_MAX = 20;
 
 interface ChatEntry {
+  /** correlates the server's ack / error with this message, whatever happened to earlier ones */
+  id: string;
   text: string;
   attempts: number;
 }
@@ -80,6 +82,8 @@ export class Connection {
   private ackTimer: unknown = null;
   private paceTimer: unknown = null;
   private lastChatAt = -Infinity;
+  private chatSeq = 0;
+  private readonly idPrefix = Math.random().toString(36).slice(2, 8);
   /** true once the server has confirmed this socket as a participant (`joined`) */
   private ready = false;
 
@@ -145,11 +149,12 @@ export class Connection {
       this.d.ui.chatNotice('Not connected. Reconnecting…');
       return;
     }
-    if (this.chatQueue.length >= CHAT_QUEUE_MAX) {
+    // the cap counts the outstanding message too, so requeueing it on close can never exceed it
+    if (this.chatQueue.length + (this.pending ? 1 : 0) >= CHAT_QUEUE_MAX) {
       this.d.ui.chatNotice('Too many unsent messages. Wait a moment.');
       return;
     }
-    this.chatQueue.push({ text, attempts: 0 });
+    this.chatQueue.push({ id: `${this.idPrefix}-${++this.chatSeq}`, text, attempts: 0 });
     if (!this.isOpen) this.d.ui.chatNotice('Reconnecting… your message will send when you are back.');
     this.pump();
   }
@@ -256,17 +261,19 @@ export class Connection {
       }
       return;
     }
-    if (this.pending && m.t === 'chat' && m.entry.from === 'you') {
-      // our own echo (a partner's chat never settles ours)
-      this.pending = null;
-      if (this.ackTimer !== null) this.d.clearTimer(this.ackTimer);
-      this.ackTimer = null;
-      this.d.ui.message(m, false);
-      this.pump();
+    // Chat replies are matched by id. A reply for any message other than the outstanding one
+    // (e.g. a late ack for one that already timed out) never settles the current message.
+    if (m.t === 'chat_ack') {
+      if (this.pending?.id === m.id) {
+        this.pending = null;
+        if (this.ackTimer !== null) this.d.clearTimer(this.ackTimer);
+        this.ackTimer = null;
+        this.pump();
+      }
       return;
     }
-    if (this.pending && m.t === 'error') {
-      this.settleChat(m.error);
+    if (m.t === 'error' && m.id !== undefined) {
+      if (this.pending?.id === m.id) this.settleChat(m.error);
       return;
     }
     const resumed = this.recovering && m.t === 'joined';
@@ -321,7 +328,7 @@ export class Connection {
     e.attempts++;
     this.pending = e;
     this.lastChatAt = this.d.now();
-    this.sock?.send(JSON.stringify({ t: 'chat', text: e.text }));
+    this.sock?.send(JSON.stringify({ t: 'chat', text: e.text, id: e.id }));
     this.ackTimer = this.d.setTimer(() => {
       this.ackTimer = null;
       this.settleChat('timeout');

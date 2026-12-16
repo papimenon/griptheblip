@@ -55,7 +55,7 @@ export function attachWebSocket(server: Server, manager: MatchManager, opts: { c
     const send = (m: ServerMsg) => {
       if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(m));
     };
-    const fail = (error: string, message?: string) => send({ t: 'error', error, ...(message ? { message } : {}) });
+    const fail = (error: string, message?: string, id?: string) => send({ t: 'error', error, ...(message ? { message } : {}), ...(id ? { id } : {}) });
     const current = (): boolean => me !== null && match !== null && me.connGen === gen;
 
     const enter = (m: Match, p: Participant) => {
@@ -136,7 +136,8 @@ export function attachWebSocket(server: Server, manager: MatchManager, opts: { c
           return;
         case 'chat': {
           const r = match.say(me.id, msg.text);
-          if (!r.ok) fail(r.error);
+          if (!r.ok) fail(r.error, undefined, msg.id);
+          else if (msg.id) send({ t: 'chat_ack', id: msg.id });
           return;
         }
         case 'leave':

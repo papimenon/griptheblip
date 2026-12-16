@@ -55,7 +55,7 @@ export const wsMessageSchema = z.discriminatedUnion('t', [
   z.object({ t: z.literal('rejoin'), matchId: id, playerId: id }),
   z.object({ t: z.literal('input'), input: z.enum(['A', 'B']), state: z.enum(['down', 'up']) }),
   z.object({ t: z.literal('press'), input: z.enum(['A', 'B']), duration_ms: z.number().int().min(50).max(1000) }),
-  z.object({ t: z.literal('chat'), text: z.string().max(2000) }),
+  z.object({ t: z.literal('chat'), text: z.string().max(2000), id: z.string().min(1).max(40).optional() }),
   z.object({ t: z.literal('leave') }),
 ]);
 

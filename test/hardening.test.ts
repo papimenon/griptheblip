@@ -90,6 +90,38 @@ describe('malformed input never crashes the server (WebSocket)', () => {
   });
 });
 
+describe('chat ids (WebSocket)', () => {
+  it('echoes the client id on the ack and on the rejection, and stays silent without one', async () => {
+    const m = await createMatch(app.url);
+    const open = async () => {
+      const ws = new WebSocket(app.url.replace('http', 'ws') + '/ws');
+      const got: any[] = [];
+      ws.on('message', (d) => got.push(JSON.parse(d.toString())));
+      await new Promise((r) => ws.once('open', r));
+      ws.send(JSON.stringify({ t: 'join', code: m.joinCode, name: 'p' }));
+      return { ws, got };
+    };
+    const a = await open();
+    const b = await open();
+    // wait for the round to be running: retry with fresh ids until one is acknowledged
+    let n = 0;
+    for (let i = 0; i < 60 && !a.got.some((x) => x.t === 'chat_ack'); i++) {
+      a.ws.send(JSON.stringify({ t: 'chat', text: 'hi', id: `try${n++}` }));
+      await sleep(250);
+    }
+    const ack = a.got.find((x) => x.t === 'chat_ack');
+    expect(ack?.id).toMatch(/^try\d+$/);
+    a.ws.send(JSON.stringify({ t: 'chat', text: 'again', id: 'fast1' }));
+    a.ws.send(JSON.stringify({ t: 'chat', text: 'noid' }));
+    await sleep(200);
+    expect(a.got.find((x) => x.t === 'error' && x.error === 'rate_limited' && x.id === 'fast1')).toBeTruthy();
+    expect(a.got.some((x) => x.t === 'chat_ack' && x.id === undefined)).toBe(false);
+    expect(a.got.filter((x) => x.t === 'error' && x.id === undefined && x.error === 'rate_limited').length).toBeGreaterThanOrEqual(1);
+    a.ws.close();
+    b.ws.close();
+  });
+});
+
 describe('malformed input never 500s (HTTP)', () => {
   it('agent endpoints return 4xx for null / wrong-typed bodies', async () => {
     const id = await reg('X');
