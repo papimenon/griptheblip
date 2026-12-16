@@ -36,7 +36,7 @@ async function main(): Promise<void> {
   }
 
   const seatText = Object.entries(start.seats)
-    .map(([seat, p]) => `seat ${seat}: ${p.name} (${p.kind})`)
+    .map(([seat, p]) => `seat ${seat}: ${p.name}`)
     .join(' · ');
   $('details').textContent = `${seatText} · pace: ${start.pace} · seed ${meta.seed} · result: ${end?.result ?? '?'}${end ? ` (round ${end.round} of ${end.roundsTotal}, ${(end.playedMs / 1000).toFixed(1)} s played, ${end.failedRounds} failed)` : ''}`;
 
@@ -98,7 +98,7 @@ async function main(): Promise<void> {
       p.className = 'msg';
       const w = document.createElement('span');
       w.className = `who ${seat?.kind === 'agent' ? 'partner' : 'you'}`;
-      w.textContent = `${seat?.name ?? c.who} · seat ${c.seat ?? '?'} · ${seat?.kind ?? '?'}`;
+      w.textContent = `${seat?.name ?? c.who} · seat ${c.seat ?? '?'}`;
       const body = document.createElement('span');
       body.textContent = c.text;
       const ts = document.createElement('span');
