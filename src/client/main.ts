@@ -216,6 +216,7 @@ $('spectate').addEventListener('click', () => spectate({ code: ($('code') as HTM
 /** Every action needs a name; Join and Spectate also need a code. */
 function syncLobby(): void {
   const named = nameValue() !== '';
+  $('name').classList.toggle('need', !named);
   const coded = ($('code') as HTMLInputElement).value.trim() !== '';
   ($('host') as HTMLButtonElement).disabled = !named;
   ($('play') as HTMLButtonElement).disabled = !named;

@@ -81,6 +81,9 @@ input[type=text], select { background: var(--bg-sunk); color: var(--text); borde
 input[type=text]::placeholder { color: #7d8697; }
 input[type=text]:hover, select:hover { border-color: #7b869b; }
 input[type=text]:focus-visible, select:focus-visible { outline: none; border-color: var(--focus); box-shadow: 0 0 0 3px rgba(255, 82, 88, 0.22); }
+/* the name is required before any action: glow red until it is filled in */
+input[type=text].need { border-color: var(--bad); animation: need-glow 1.8s ease-in-out infinite; }
+@keyframes need-glow { 0%, 100% { box-shadow: 0 0 0 1px rgba(255, 107, 112, 0.35), 0 0 6px 0 rgba(255, 107, 112, 0.35); } 50% { box-shadow: 0 0 0 1px rgba(255, 107, 112, 0.6), 0 0 14px 3px rgba(255, 107, 112, 0.55); } }
 input[readonly] { color: var(--muted); font: 13px/1.4 var(--mono); }
 select { appearance: none; -webkit-appearance: none; padding-right: 34px; cursor: pointer; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%2398a1b1' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 12px center; }
 input[type=text].code { text-transform: uppercase; letter-spacing: 0.32em; width: 8.5em; text-align: center; font: 600 20px/1 var(--mono); padding-left: 0.32em; }
