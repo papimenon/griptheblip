@@ -89,7 +89,7 @@ export type ClientMsg =
   | { t: 'rejoin'; matchId: string; playerId: string }
   | { t: 'input'; input: InputName; state: 'down' | 'up' }
   | { t: 'press'; input: InputName; duration_ms: number }
-  | { t: 'chat'; text: string }
+  | { t: 'chat'; text: string; /** client-chosen, echoed back in chat_ack / the error reply so replies can be matched to messages */ id?: string }
   | { t: 'leave' };
 
 export type ServerMsg =
@@ -104,4 +104,5 @@ export type ServerMsg =
   | { t: 'chatlog'; entries: ChatEntryPlayer[] }
   | { t: 'schatlog'; entries: ChatEntrySpectator[]; markers: { text: string; at: number }[] }
   | { t: 'ended'; result: MatchResult }
-  | { t: 'error'; error: string; message?: string };
+  | { t: 'chat_ack'; id: string }
+  | { t: 'error'; error: string; message?: string; /** set when the error answers a chat that carried an id */ id?: string };

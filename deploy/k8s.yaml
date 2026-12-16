@@ -55,5 +55,6 @@ metadata: { name: griptheblip }
 spec:
   selector: { app: griptheblip }
   ports: [{ port: 80, targetPort: 3000 }]
-# Ingress/LB: enable WebSocket upgrade and set idle/read timeout >= 35s (e.g. nginx
-# proxy-read-timeout: "60"); terminate TLS there.
+# Ingress/LB: WebSocket upgrade headers (Upgrade/Connection) must be passed through, and the
+# proxy read/idle timeout must be >= 60s (e.g. nginx proxy-read-timeout and proxy-send-timeout:
+# "60"; the server pings every 20s, so a shorter timeout drops sockets); terminate TLS there.
